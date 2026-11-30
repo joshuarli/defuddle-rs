@@ -26,6 +26,9 @@ pub(crate) struct SiteExtraction {
 
 pub(crate) trait SiteAdapter {
     fn matches(&self, context: &ExtractionContext<'_>) -> bool;
+    fn matches_for_auto(&self, context: &ExtractionContext<'_>) -> bool {
+        self.matches(context)
+    }
     fn matches_without_url(&self, _context: &ExtractionContext<'_>) -> bool {
         false
     }
@@ -109,8 +112,13 @@ pub(crate) fn find_site_adapter(
             _ => false,
         };
         let instance = (adapter.factory)();
-        if requested_name.is_none() && !domain_matches && !instance.matches_without_url(context) {
-            return None;
+        if requested_name.is_none() {
+            if !instance.matches_for_auto(context) {
+                return None;
+            }
+            if !domain_matches && !instance.matches_without_url(context) {
+                return None;
+            }
         }
         instance
             .matches(context)

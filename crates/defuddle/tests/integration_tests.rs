@@ -173,6 +173,45 @@ fn gmail_adapter_selects_without_page_url() {
 }
 
 #[test]
+fn substack_adapter_ignores_empty_article_markup() {
+    let html = r#"<html><head><title>Comments - A post</title></head><body><div class="body markup"><p>xoxo</p></div><article><p>Comment thread text stays available.</p></article></body></html>"#;
+    let result = defuddle::parse_html(
+        html,
+        defuddle::DefuddleOptions {
+            url: Some("https://example.substack.com/p/post".into()),
+            ..Default::default()
+        },
+    )
+    .expect("parse succeeds");
+    assert_ne!(result.extractor_type.as_deref(), Some("substack"));
+    assert!(result.content.contains("Comment thread text stays"), "{}", result.content);
+}
+
+#[test]
+fn substack_adapter_ignores_pages_without_article_markup() {
+    let html = r#"<html><head><title>Comments - A post</title></head><body><article><p>Comment thread text stays available.</p></article></body></html>"#;
+    let result = defuddle::parse_html(
+        html,
+        defuddle::DefuddleOptions {
+            url: Some("https://example.substack.com/p/post".into()),
+            ..Default::default()
+        },
+    )
+    .expect("parse succeeds");
+    assert_ne!(result.extractor_type.as_deref(), Some("substack"));
+    assert!(result.content.contains("Comment thread text stays"), "{}", result.content);
+}
+
+#[test]
+fn gmail_dom_match_requires_a_gmail_title() {
+    let html = r#"<html><head><title>Medium article</title></head><body><div class="adn ads"><div class="a3s"><p>Article prose.</p></div></div></body></html>"#;
+    let result = defuddle::parse_html(html, defuddle::DefuddleOptions::default())
+        .expect("parse succeeds");
+    assert_ne!(result.extractor_type.as_deref(), Some("gmail"));
+    assert!(result.content.contains("Article prose."), "{}", result.content);
+}
+
+#[test]
 fn scoring_keeps_prose_blocks_with_many_links() {
     let mut paragraphs = String::new();
     for index in 1..=4 {

@@ -14,8 +14,17 @@ impl SiteAdapter for GmailAdapter {
         !context.doc.query_selector_all(".adn.ads").is_empty()
     }
 
-    fn matches_without_url(&self, context: &ExtractionContext<'_>) -> bool {
+    fn matches_for_auto(&self, context: &ExtractionContext<'_>) -> bool {
         self.matches(context)
+            && context
+                .doc
+                .query_selector_all("title")
+                .iter()
+                .any(|id| context.doc.text_content(*id).to_ascii_lowercase().contains("gmail"))
+    }
+
+    fn matches_without_url(&self, context: &ExtractionContext<'_>) -> bool {
+        self.matches_for_auto(context)
     }
 
     fn extract(&self, context: &mut ExtractionContext<'_>) -> SiteExtraction {

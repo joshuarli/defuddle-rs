@@ -15,6 +15,10 @@ impl SiteAdapter for SubstackAdapter {
         detect_mode(&context.doc).is_some()
     }
 
+    fn matches_for_auto(&self, context: &ExtractionContext<'_>) -> bool {
+        detect_mode_auto(&context.doc).is_some()
+    }
+
     fn extract(&self, context: &mut ExtractionContext<'_>) -> SiteExtraction {
         let mode = detect_mode(&context.doc).unwrap_or(SubstackMode::Body);
         let metadata = metadata(&context.doc);
@@ -145,7 +149,18 @@ fn detect_mode(doc: &Document) -> Option<SubstackMode> {
     {
         return Some(SubstackMode::Note);
     }
-    Some(SubstackMode::Body)
+    None
+}
+
+fn detect_mode_auto(doc: &Document) -> Option<SubstackMode> {
+    if doc
+        .query_selector_all("div.body.markup")
+        .iter()
+        .any(|id| doc.text_content(*id).trim().chars().count() >= 200)
+    {
+        return Some(SubstackMode::Article);
+    }
+    detect_mode(doc).filter(|mode| !matches!(mode, SubstackMode::Body | SubstackMode::Article))
 }
 
 struct MetadataValues {
