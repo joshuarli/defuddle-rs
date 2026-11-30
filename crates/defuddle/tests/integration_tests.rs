@@ -147,6 +147,23 @@ fn preserves_video_elements_that_use_source_children() {
 }
 
 #[test]
+fn onefile_injected_nodes_are_ignored() {
+    let html = r#"<html><head><script id="onefile-metadata" type="application/json">{}</script></head><body><div id="onefile-banner">Missing files</div><script id="onefile-loader">window._preloads = {body_html: "<p>Injected</p>"};</script><article><p>Real article text survives the injected viewer.</p></article></body></html>"#;
+    let result = defuddle::parse_html(
+        html,
+        defuddle::DefuddleOptions {
+            url: Some("https://example.substack.com/p/article".into()),
+            content_selector: Some("article".into()),
+            ..Default::default()
+        },
+    )
+    .expect("parse succeeds");
+    assert!(result.content.contains("Real article text survives"), "{}", result.content);
+    assert!(!result.content.contains("loaderNoise"), "{}", result.content);
+    assert!(!result.content.contains("Missing files"), "{}", result.content);
+}
+
+#[test]
 fn gmail_adapter_selects_without_page_url() {
     let html = r#"<html><head><title>Fallback - account@example.com - Gmail</title></head><body><div class="adn ads"><span class="gD" name="Alex Rivera" email="alex@example.com">Alex Rivera</span><div class="a3s"><p>Hello Jane.</p></div></div></body></html>"#;
     let result = defuddle::parse_html(html, defuddle::DefuddleOptions::default())

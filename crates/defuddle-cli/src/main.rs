@@ -240,12 +240,72 @@ fn read_cli_input(input_source: &Option<String>) -> Result<CliInput, String> {
     if is_single_file_cli_archive(&bytes) {
         return read_single_file_cli_archive(&bytes);
     }
+    if is_onefile_archive(&bytes) {
+        return read_onefile_archive(&bytes);
+    }
 
     let source_html =
         String::from_utf8(bytes).map_err(|e| format!("Input is not valid UTF-8: {e}"))?;
     Ok(CliInput {
         source_html,
         page_url: None,
+    })
+}
+
+fn is_onefile_archive(bytes: &[u8]) -> bool {
+    let marker = b"onefile-metadata";
+    bytes.windows(marker.len()).any(|window| window == marker)
+        && (bytes.windows(4).any(|window| window == b"PK\x03\x04")
+            || bytes.windows(4).any(|window| window == b"PK\x05\x06"))
+}
+
+fn read_onefile_archive(bytes: &[u8]) -> Result<CliInput, String> {
+    let archive = rawzip::ZipArchive::from_slice(bytes)
+        .map_err(|e| format!("Cannot read Onefile archive: {e}"))?;
+    let (wayfinder, method) = find_archive_entry(&archive, "metadata.json")
+        .map_err(|e| format!("Cannot read Onefile archive: {e}"))?
+        .ok_or("Onefile archive does not contain metadata.json")?;
+    let contents = read_archive_entry(&archive, wayfinder, method)
+        .map_err(|e| format!("Cannot read Onefile metadata.json: {e}"))?;
+    let text = String::from_utf8(contents)
+        .map_err(|e| format!("Onefile metadata.json is not valid UTF-8: {e}"))?;
+    let value = deser_json::from_str::<deser_value::Value>(&text)
+        .map_err(|e| format!("Onefile metadata.json is invalid: {e}"))?;
+    let object = value
+        .as_map()
+        .ok_or("Onefile metadata.json is not an object")?;
+    let prefix_length = object
+        .get("prefixLength")
+        .and_then(|value| value.as_u64())
+        .ok_or("Onefile metadata.json has no prefixLength")? as usize;
+    if prefix_length > bytes.len() {
+        return Err("Onefile prefixLength exceeds archive size".to_string());
+    }
+    let page_url = object
+        .get("sourceUrl")
+        .and_then(|value| value.as_str())
+        .filter(|url| !url.is_empty())
+        .map(str::to_string);
+
+    let mut html = &bytes[..prefix_length];
+    for wrapper in [
+        "<!--",
+        "<script type=\"onefile-data\">",
+        "<style type=\"onefile-data\">",
+        "<noframes>",
+        "<noembed>",
+        "<iframe>",
+    ] {
+        if html.ends_with(wrapper.as_bytes()) {
+            html = &html[..html.len() - wrapper.len()];
+            break;
+        }
+    }
+    let source_html =
+        String::from_utf8(html.to_vec()).map_err(|e| format!("Input is not valid UTF-8: {e}"))?;
+    Ok(CliInput {
+        source_html,
+        page_url,
     })
 }
 
@@ -355,7 +415,7 @@ fn read_archive_entry(
 }
 
 fn print_help() {
-    println!("defuddle - HTML article extraction\n\nUsage: defuddle [OPTIONS] [SOURCE]\n\nSOURCE (optional):\n  HTML file or SingleFile ZIP archive; - reads stdin. If omitted, reads stdin\n  when it is not a terminal. Absolute URLs are not fetched.\n\nOptions:");
+    println!("defuddle - HTML article extraction\n\nUsage: defuddle [OPTIONS] [SOURCE]\n\nSOURCE (optional):\n  HTML file, SingleFile ZIP or Onefile .u.zip.html archive; - reads stdin. If omitted, reads stdin\n  when it is not a terminal. Absolute URLs are not fetched.\n\nOptions:");
     for spec in OPTIONS {
         let mut names = Vec::new();
         if let Some(short) = spec.short {

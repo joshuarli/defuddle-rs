@@ -46,7 +46,7 @@ The optional URL supplies the page address for metadata and relative-link resolu
 
 ## Command line
 
-The `defuddle` program reads an HTML file or standard input. If the source argument is omitted, it reads standard input when input is piped. A SingleFile ZIP archive is also accepted. Run `defuddle --help` for the complete command reference and examples; help is printed to standard output without reading input.
+The `defuddle` program reads an HTML file or standard input. If the source argument is omitted, it reads standard input when input is piped. A SingleFile ZIP archive or a Onefile `.u.zip.html` polyglot archive is also accepted; the latter uses the archived page URL from `metadata.json` for adapter selection and relative links. Run `defuddle --help` for the complete command reference and examples; help is printed to standard output without reading input.
 
 ```sh
 defuddle --markdown --url https://example.com/article article.html > article.md

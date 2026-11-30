@@ -245,6 +245,11 @@ pub fn parse_html_profiled(
 /// identically on every parse of the same page, including scoring retries.
 fn parse_source_html(source_html: &str) -> Document {
     let mut doc = Document::parse(source_html);
+    for selector in ["script#onefile-loader", "script#onefile-metadata", "#onefile-banner"] {
+        for id in doc.query_selector_all(selector) {
+            doc.remove(id);
+        }
+    }
     shadow_dom::flatten_declarative_shadow_roots(&mut doc);
     doc
 }

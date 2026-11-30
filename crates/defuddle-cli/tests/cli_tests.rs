@@ -59,6 +59,26 @@ fn cli_reads_html_that_mentions_both_single_file_markers() {
 }
 
 #[test]
+fn cli_reads_onefile_polyglot_archive() {
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/onefile-article.u.zip.html");
+    let result = bin()
+        .arg("--markdown")
+        .arg(fixture)
+        .output()
+        .expect("run CLI");
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let markdown = String::from_utf8(result.stdout).expect("UTF-8 markdown");
+    assert!(markdown.contains("Onefile article text survives"), "{markdown}");
+    assert!(!markdown.contains("onefile-metadata"), "{markdown}");
+    assert!(!markdown.contains("onefile-loader"), "{markdown}");
+}
+
+#[test]
 fn cli_reports_zip_errors_for_empty_or_truncated_single_file_archives() {
     let mut empty = Vec::new();
     rawzip::ZipArchiveWriter::new(&mut empty).finish().expect("finish empty ZIP");
