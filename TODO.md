@@ -1,5 +1,5 @@
 Prefix: DEFR
-Next: 13
+Next: 14
 
 ### DEFR-10 · P3 · Decide whether to retire profiling snapshot machinery
 
@@ -28,3 +28,12 @@ Next: 13
 - **Fix with:** bench-pyramid
 - **Effort:** M
 
+
+### DEFR-13 · P2 · Finish the upstream 0.19.7–0.19.13 resync
+
+- **Area:** extraction, markdown, site adapters
+- **Where:** `.agents/skills/upstream-resync/references/resync-context.md` source baseline `3e8bde9`; upstream HEAD `aabdc31`
+- **Problem:** The current 69-commit source range is only partially ported. Already landed: standardization/metadata (`ded9694`), selectors/partial matching (`281afaf`), code-token cleanup (`d4245da`), site adapters (`5cb9900`), loose task lists (`1cc4ac0`). Still unported: table caption/cell breaks and prices-as-math, nested list indentation, blank lines between list-item blocks, code-fence-safe cleanup, figure galleries/multiple images/links and emphasis in captions, gallery/dedup image selection, LaTeXML and mixed-style footnote numbering, X redesign, C2 Wiki, browser/fetch/async parse changes (out of core scope).
+- **Recommendation:** Keep the recorded source baseline at `3e8bde9` until the range is complete so the remaining behaviors are not silently considered resynced. Skip browser-only, fetch-dependent, and async behavior per the resync context. Port one coherent cluster at a time with a focused test; vendor fixtures only after classifying each mismatch.
+- **Fix with:** upstream-resync
+- **Effort:** L
