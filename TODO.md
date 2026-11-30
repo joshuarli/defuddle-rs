@@ -1,5 +1,14 @@
 Prefix: DEFR
-Next: 15
+Next: 16
+
+### DEFR-15 · P2 · --images-out sidecar paths become absolute URLs when --url is set
+
+- **Area:** CLI
+- **Where:** crates/defuddle-cli/src/main.rs (prepare_sidecars call); crates/defuddle/src/standardize/urls.rs
+- **Problem:** `prepare_sidecars` rewrites inline images to output-relative paths, then extraction resolves every relative `src` against the page URL, so `--markdown --output out.md --images-out img --url https://example.com/post` writes `![](https://example.com/img/image-1.png)`. The archive references remote URLs that were never uploaded, and the local sidecar is unusable. Using a URL is required for adapter selection, so callers cannot avoid the combination.
+- **Recommendation:** Keep sidecar references relative: mark inserted references so URL resolution skips them, or have the CLI map the resolved form back to the relative path before writing.
+- **Fix with:** none
+- **Effort:** S
 
 ### DEFR-14 · P2 · --images-out sidecar names collide across runs into one directory
 
