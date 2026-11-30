@@ -1,5 +1,14 @@
 Prefix: DEFR
-Next: 14
+Next: 15
+
+### DEFR-14 · P2 · --images-out sidecar names collide across runs into one directory
+
+- **Area:** CLI
+- **Where:** crates/defuddle-cli/src/sidecar.rs (prepare_sidecars)
+- **Problem:** Sidecars are named `image-<index>.<ext>` with the index restarting at 1 for every invocation. When a shared output directory already contains `image-1.png` from an earlier run and the new payload differs, the existing file is kept and the page references the wrong bytes without any error. Converting many saved pages into one corpus is a documented use of the flag, so the collision is reachable.
+- **Recommendation:** Name sidecars from a content digest so identical bytes deduplicate and different bytes cannot collide, or verify existing contents and advance the index on mismatch.
+- **Fix with:** none
+- **Effort:** S
 
 ### DEFR-10 · P3 · Decide whether to retire profiling snapshot machinery
 
