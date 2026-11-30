@@ -95,7 +95,7 @@ mod tests {
 
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
     #[cfg_attr(not(target_arch = "wasm32"), test)]
-    fn honors_an_explicit_extractor_without_url_detection() {
+    fn detects_gmail_without_url_and_honors_an_explicit_extractor() {
         let html = r#"<html><head><title>Meeting notes</title></head><body>
 <h2 class="hP">Project update</h2>
 <div class="adn ads"><span class="gD" name="Sam Example">Sam Example</span><div class="a3s"><div>Draft is ready.</div></div></div>
@@ -103,7 +103,7 @@ mod tests {
 
         let generic = parse_page(html, "", "").expect("generic extraction succeeds");
         assert!(generic.contains(r#""domain":"""#), "{generic}");
-        assert!(generic.contains(r#""extractor_type":null"#), "{generic}");
+        assert!(generic.contains(r#""extractor_type":"gmail""#), "{generic}");
 
         let extracted = parse_page(html, "", "gmail").expect("forced extraction succeeds");
         assert!(extracted.contains(r#""extractor_type":"gmail""#), "{extracted}");

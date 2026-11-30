@@ -68,7 +68,7 @@ By default, the command writes cleaned HTML to standard output. `--markdown` wri
 | `--debug` | Include the content selector in `--json` output. Set `DEFUDDLE_PROFILE=1` for phase timings. |
 | `-h`, `--help` | Show command help. |
 
-The built-in site adapters recognize Hacker News, Substack, Reddit, GitHub, Gmail, ChatGPT, Mastodon, and Twitter/X pages. Adapters work from the supplied HTML and do not fetch additional content.
+The built-in site adapters recognize Hacker News, Substack, Reddit, GitHub, Gmail, ChatGPT, Mastodon, and Twitter/X pages. Adapters work from the supplied HTML and do not fetch additional content. Gmail is recognized from its message markup even without a URL; other adapters require the page URL to match their domain.
 
 ## WebAssembly
 

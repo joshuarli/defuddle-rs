@@ -401,7 +401,10 @@ fn build_converter() -> HtmlToMarkdown {
                                 .find(|a| &*a.name.local == "id")
                                 .map(|a| a.value.as_ref())
                                 .unwrap_or("");
-                            if let Some(num) = lid.strip_prefix("fn:") {
+                            if let Some(num) = lid
+                                .strip_prefix("fn:")
+                                .or_else(|| lid.strip_prefix("fn-"))
+                            {
                                 // Collect text from all children, skipping backref <a> links
                                 let mut text = String::new();
                                 for lc in &*li.children.borrow() {
@@ -1745,7 +1748,7 @@ fn replace_all_if_changed<'a>(
 
 fn convert_footnotes_to_markdown<'a>(html: Cow<'a, str>) -> Cow<'a, str> {
     let re = FOOTNOTE_REF_RE.get_or_init(|| regex_lite::Regex::new(
-        r##"<sup[^>]*class="[^"]*footnote-ref[^"]*"[^>]*>\s*<a[^>]*href="#fn:?(\d+)"[^>]*>.*?</a>\s*</sup>"##
+        r##"<sup[^>]*class="[^"]*footnote-ref[^"]*"[^>]*>\s*<a[^>]*href="#fn[:-]?(\d+)"[^>]*>.*?</a>\s*</sup>"##
     ).unwrap());
     replace_all_if_changed(html, re, "[^$1]")
 }

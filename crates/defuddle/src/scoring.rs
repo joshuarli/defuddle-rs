@@ -153,13 +153,19 @@ pub(crate) fn score_non_content_block_with_text(doc: &Document, node: NodeId, te
         return 0.0;
     }
     let class_val = doc.get_attr(node, "class").unwrap_or("");
-    if words >= 80
-        && (contains_ascii_case_insensitive(class_val, "content")
+    if words >= 80 && count_descendant_tag(doc, node, "p") >= 3 {
+        let class_match = contains_ascii_case_insensitive(class_val, "content")
             || contains_ascii_case_insensitive(class_val, "article")
-            || contains_ascii_case_insensitive(class_val, "post"))
-        && count_descendant_tag(doc, node, "p") >= 3
-    {
-        return 0.0;
+            || contains_ascii_case_insensitive(class_val, "post");
+        let mut link_text_len = 0usize;
+        for_each_descendant_tag(doc, node, "a", &mut |link_id| {
+            let mut link_text = String::new();
+            doc.text_content_into(link_id, &mut link_text);
+            link_text_len += link_text.len();
+        });
+        if class_match || (!text.is_empty() && link_text_len * 2 <= text.len()) {
+            return 0.0;
+        }
     }
 
     let mut score = 0.0;

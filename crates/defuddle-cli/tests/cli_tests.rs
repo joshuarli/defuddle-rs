@@ -157,7 +157,7 @@ fn cli_debug_reports_the_content_selector() {
 #[test]
 fn cli_extractor_overrides_url_detection() {
     for (extractor_args, expected_extractor, expected_title) in [
-        (&[][..], None, "Fallback - account@example.com"),
+        (&[][..], Some("gmail"), "Project kickoff"),
         (
             &["--extractor", "gmail"][..],
             Some("gmail"),

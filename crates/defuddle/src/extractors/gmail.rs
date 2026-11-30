@@ -14,6 +14,10 @@ impl SiteAdapter for GmailAdapter {
         !context.doc.query_selector_all(".adn.ads").is_empty()
     }
 
+    fn matches_without_url(&self, context: &ExtractionContext<'_>) -> bool {
+        self.matches(context)
+    }
+
     fn extract(&self, context: &mut ExtractionContext<'_>) -> SiteExtraction {
         let extraction = GmailExtractor.extract(&context.doc);
         crate::extractors::site_extraction_from_html(extraction.content_html, extraction.variables)

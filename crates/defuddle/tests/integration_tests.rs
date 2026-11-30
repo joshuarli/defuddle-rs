@@ -147,6 +147,61 @@ fn preserves_video_elements_that_use_source_children() {
 }
 
 #[test]
+fn gmail_adapter_selects_without_page_url() {
+    let html = r#"<html><head><title>Fallback - account@example.com - Gmail</title></head><body><div class="adn ads"><span class="gD" name="Alex Rivera" email="alex@example.com">Alex Rivera</span><div class="a3s"><p>Hello Jane.</p></div></div></body></html>"#;
+    let result = defuddle::parse_html(html, defuddle::DefuddleOptions::default())
+        .expect("Gmail extraction succeeds");
+    assert_eq!(result.extractor_type.as_deref(), Some("gmail"));
+    assert!(result.content.contains("Hello Jane."));
+}
+
+#[test]
+fn scoring_keeps_prose_blocks_with_many_links() {
+    let mut paragraphs = String::new();
+    for index in 1..=4 {
+        paragraphs.push_str(&format!(
+            "<p>Paragraph {index} explains the craft in detail. The makers describe how they select materials, shape each piece by hand, and finish the surface with care. Their notes record the exact temperature and timing for every step, because small changes alter the result.</p>"
+        ));
+    }
+    let mut links = String::new();
+    for index in 1..=40 {
+        links.push_str(&format!("<a href=\"/related/{index}\">Related {index}</a> "));
+    }
+    let html = format!(
+        "<html><body><article><p>Intro.</p><div class=\"text\">{paragraphs}{links}<p>navigation</p></div></article></body></html>"
+    );
+    let result = defuddle::parse_html(
+        &html,
+        defuddle::DefuddleOptions {
+            content_selector: Some("article".into()),
+            ..Default::default()
+        },
+    )
+    .expect("parse succeeds");
+    assert!(
+        result.content.contains("Paragraph 4 explains the craft in detail."),
+        "{}",
+        result.content
+    );
+}
+
+#[test]
+fn markdown_emits_footnote_definitions_with_dash_ids() {
+    let html = r#"<html><body><article><p>Text with a footnote.</p><div id="footnotes"><ol><li id="fn-1">Definition one.</li></ol></div></article></body></html>"#;
+    let result = defuddle::parse_html(
+        html,
+        defuddle::DefuddleOptions {
+            separate_markdown: true,
+            content_selector: Some("article".into()),
+            ..Default::default()
+        },
+    )
+    .expect("parse succeeds");
+    let markdown = result.content_markdown.expect("markdown output");
+    assert!(markdown.contains("[^1]: Definition one."), "{markdown}");
+}
+
+#[test]
 fn promotes_explicit_lazy_image_sources_with_fixed_precedence() {
     let html = r#"<html><body><article><p>This article has enough text to keep its image in extracted content.</p><img src="/preview" data-lazy-src="/third" data-original="/second" data-src="/first" resource="/wrong.jpg"><img src="data:image/svg+xml,%3Csvg/%3E" data-image-loader="/photo"><img src="/preview" srcset="/preview 1x" data-lazy-srcset="/photo 1x, /large 2x"><img src="/safe.jpg" data-src="javascript:alert(1)"></article></body></html>"#;
     let result = defuddle::parse_html(
