@@ -184,6 +184,7 @@ dependencies = [
  "lexopt",
  "predicates",
  "rawzip",
+ "rustc-hash 2.1.3",
 ]
 
 [[package]]

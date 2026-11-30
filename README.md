@@ -53,7 +53,7 @@ defuddle --markdown --url https://example.com/article article.html > article.md
 cat article.html | defuddle --json --url https://example.com/article
 ```
 
-By default, the command writes cleaned HTML to standard output. `--markdown` writes Markdown, `--json` writes the result and metadata as JSON, and `--output FILE` selects a destination file. `--frontmatter` writes metadata fields; combine it with `--markdown` to append the article body. Values are inserted without YAML quoting, so metadata containing newlines or YAML syntax can make the block invalid.
+By default, the command writes cleaned HTML to standard output. `--markdown` writes Markdown, `--json` writes the result and metadata as JSON, and `--output FILE` selects a destination file. `--frontmatter` writes metadata fields; combine it with `--markdown` to append the article body. Values are inserted without YAML quoting, so metadata containing newlines or YAML syntax can make the block invalid. For saved self-contained pages, `--images-out DIR` writes each embedded image to a sidecar file and rewrites the article to reference it relatively; it also neutralizes `data-src`-style lazy attributes so the local image is not replaced by a stale remote URL.
 
 | Option | Purpose |
 | --- | --- |
@@ -62,6 +62,7 @@ By default, the command writes cleaned HTML to standard output. `--markdown` wri
 | `-f`, `--frontmatter` | Output metadata frontmatter; add `--markdown` to include the article body. |
 | `-p`, `--property NAME` | Output one value: `title`, `author`, `description`, `domain`, `favicon`, `image`, `language`, `published`, `site`, or `content`. |
 | `-o`, `--output FILE` | Write output to a file. |
+| `--images-out DIR` | Extract inline `data:image` bytes to DIR, rewrite image references to paths relative to `--output`, and neutralize lazy-image attributes that would override those paths. Requires `--output`. |
 | `--url URL` | Set the document URL for metadata and relative-link resolution. It does not fetch the URL. |
 | `--extractor NAME` | Force a site adapter: `hackernews`, `substack`, `reddit`, `github`, `gmail`, `chatgpt`, `mastodon`, or `twitter`. |
 | `--debug` | Include the content selector in `--json` output. Set `DEFUDDLE_PROFILE=1` for phase timings. |

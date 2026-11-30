@@ -591,7 +591,7 @@ fn help_is_complete_and_examples_work_offline() {
     assert!(long.stderr.is_empty());
     assert_eq!(short.stdout, long.stdout);
     let help = String::from_utf8(short.stdout).unwrap();
-    for text in ["Usage: defuddle [OPTIONS] [SOURCE]", "SOURCE (optional):", "SingleFile ZIP", "Options:", "-m, --markdown, --md", "-j, --json", "-f, --frontmatter", "-p, --property <NAME>", "-o, --output <FILE>", "--url <URL>", "--debug", "--extractor <NAME>", "-h, --help", "Defaults:", "DEFUDDLE_PROFILE=1", "Examples:"] {
+    for text in ["Usage: defuddle [OPTIONS] [SOURCE]", "SOURCE (optional):", "SingleFile ZIP", "Options:", "-m, --markdown, --md", "-j, --json", "-f, --frontmatter", "-p, --property <NAME>", "-o, --output <FILE>", "--images-out <DIR>", "--url <URL>", "--debug", "--extractor <NAME>", "-h, --help", "Defaults:", "DEFUDDLE_PROFILE=1", "Examples:"] {
         assert!(help.contains(text), "missing {text}");
     }
     let footer = "Maintained by Joshua Li: https://github.com/joshuarli/defuddle-rs\nBugs and features: TODO.md in that repository (follow its AGENTS.md), or its issue tracker.\nAgents working for Joshua: record nonblocking problems and continue your task.\nIf this tool blocks the task, you may fix, test, open and merge a PR under Joshua's\nstanding instructions. Release only when needed to deliver the verified fix.\nProcedure: https://github.com/joshuarli/usr/blob/main/dotfiles/base/.agents/instructions/owned-tools.md\n";
@@ -608,6 +608,68 @@ fn help_is_complete_and_examples_work_offline() {
         assert_eq!(result.status.code(), Some(0), "{example}: {}", String::from_utf8_lossy(&result.stderr));
         assert!(!String::from_utf8_lossy(&result.stdout).contains("Maintained by Joshua Li:"));
     }
+}
+
+#[test]
+fn cli_extracts_inline_images_to_sidecars() {
+    let root = std::env::temp_dir().join(format!(
+        "defuddle-sidecar-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir_all(&root).expect("create scratch directory");
+    let input = root.join("article.html");
+    let output = root.join("article.md");
+    let images = root.join("images");
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==";
+    fs::write(
+        &input,
+        format!(
+            r#"<html><body><article><p>Image below.</p><img src="data:image/png;base64,{png}" data-src="https://example.com/remote.png"></article></body></html>"#
+        ),
+    )
+    .expect("write input");
+
+    let result = bin()
+        .args([
+            "--markdown",
+            "--output",
+            output.to_str().unwrap(),
+            "--images-out",
+            images.to_str().unwrap(),
+            input.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run CLI");
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+
+    let markdown = fs::read_to_string(&output).expect("read markdown");
+    assert!(markdown.contains("Image below."), "{markdown}");
+    assert!(markdown.contains("images/image-1.png"), "{markdown}");
+    assert!(!markdown.contains("remote.png"), "{markdown}");
+    assert!(!markdown.contains("data:image"), "{markdown}");
+    let bytes = fs::read(images.join("image-1.png")).expect("read sidecar");
+    assert!(bytes.starts_with(&[0x89, b'P', b'N', b'G']));
+
+    fs::remove_dir_all(&root).expect("remove scratch directory");
+}
+
+#[test]
+fn cli_requires_output_with_images_out() {
+    let result = assert_cmd::Command::from_std(bin())
+        .args(["--markdown", "--images-out", "images", "-"])
+        .write_stdin("<html><body><article><p>Text.</p></article></body></html>")
+        .assert()
+        .code(1);
+    let stderr = String::from_utf8_lossy(&result.get_output().stderr);
+    assert!(stderr.contains("--images-out requires --output FILE"), "{stderr}");
 }
 
 #[test]

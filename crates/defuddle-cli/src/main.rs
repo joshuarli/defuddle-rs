@@ -3,13 +3,15 @@ use std::io::{self, IsTerminal, Read, Write};
 use std::path::PathBuf;
 use std::process;
 
+mod sidecar;
+
 #[cfg(feature = "alloc-profile")]
 #[global_allocator]
 static ALLOCATOR: dhat::Alloc = dhat::Alloc;
 
 #[derive(Clone, Copy)]
 enum OptionKind {
-    Markdown, Json, Frontmatter, Property, Output, Url, Debug, Extractor, Help,
+    Markdown, Json, Frontmatter, Property, Output, ImagesOut, Url, Debug, Extractor, Help,
 }
 
 struct OptionSpec {
@@ -26,6 +28,7 @@ const OPTIONS: &[OptionSpec] = &[
     OptionSpec { kind: OptionKind::Frontmatter, short: Some('f'), longs: &["frontmatter"], value: None, description: "Output metadata frontmatter; add --markdown for the body" },
     OptionSpec { kind: OptionKind::Property, short: Some('p'), longs: &["property"], value: Some("NAME"), description: "Output one value: title, author, description, domain, favicon, image, language, published, site, or content" },
     OptionSpec { kind: OptionKind::Output, short: Some('o'), longs: &["output"], value: Some("FILE"), description: "Write output to FILE instead of stdout" },
+    OptionSpec { kind: OptionKind::ImagesOut, short: None, longs: &["images-out"], value: Some("DIR"), description: "Extract inline images to DIR and reference them relatively (requires --output)" },
     OptionSpec { kind: OptionKind::Url, short: None, longs: &["url"], value: Some("URL"), description: "Set document URL for metadata and relative URL resolution (no fetch)" },
     OptionSpec { kind: OptionKind::Debug, short: None, longs: &["debug"], value: None, description: "Include the content selector in JSON output" },
     OptionSpec { kind: OptionKind::Extractor, short: None, longs: &["extractor"], value: Some("NAME"), description: "Force a site extractor: hackernews, substack, reddit, github, gmail, chatgpt, mastodon, or twitter" },
@@ -61,6 +64,7 @@ fn run() -> Result<(), String> {
     let mut frontmatter = false;
     let mut property: Option<String> = None;
     let mut output_path: Option<PathBuf> = None;
+    let mut images_out: Option<PathBuf> = None;
     let mut page_url: Option<String> = None;
     let mut debug = false;
     let mut extractor: Option<String> = None;
@@ -86,6 +90,9 @@ fn run() -> Result<(), String> {
             OptionKind::Output => {
                 output_path = Some(PathBuf::from(parser.value().map_err(|e| e.to_string())?.to_str().ok_or("invalid output path")?));
             }
+            OptionKind::ImagesOut => {
+                images_out = Some(PathBuf::from(parser.value().map_err(|e| e.to_string())?.to_str().ok_or("invalid image directory")?));
+            }
             OptionKind::Url => {
                 page_url = Some(parser.value().map_err(|e| e.to_string())?.into_string().map_err(|_| "invalid url value".to_string())?);
             }
@@ -100,6 +107,10 @@ fn run() -> Result<(), String> {
         }
     }
 
+    if images_out.is_some() && output_path.is_none() {
+        return Err("--images-out requires --output FILE so sidecar paths can be relative".to_string());
+    }
+
     if let Some(ref source) = input_source
         && defuddle::is_absolute_url(source)
     {
@@ -110,7 +121,11 @@ fn run() -> Result<(), String> {
             );
     }
 
-    let cli_input = read_cli_input(&input_source)?;
+    let mut cli_input = read_cli_input(&input_source)?;
+    if let Some(ref images_dir) = images_out {
+        let output = output_path.as_ref().ok_or("--images-out requires --output FILE")?;
+        cli_input.source_html = sidecar::prepare_sidecars(&cli_input.source_html, images_dir, output)?;
+    }
     if page_url.is_none() {
         page_url = cli_input.page_url;
     }
