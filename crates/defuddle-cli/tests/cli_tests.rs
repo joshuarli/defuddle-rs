@@ -682,6 +682,112 @@ fn cli_extracts_inline_images_to_sidecars() {
 }
 
 #[test]
+fn cli_extracts_inline_svg_data_uris() {
+    let root = std::env::temp_dir().join(format!(
+        "defuddle-svg-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir_all(&root).expect("create scratch directory");
+    let input = root.join("article.html");
+    let output = root.join("article.md");
+    let images = root.join("images");
+    fs::write(
+        &input,
+        r#"<html><body><article><p>Spacers below.</p>
+        <a href="https://example.com"><img src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='36' height='36'%3E%3C/svg%3E" alt="encoded spacer">Read</a>
+        <img src="data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36"><rect fill-opacity="0"/></svg>" alt="raw spacer">
+        </article></body></html>"#,
+    )
+    .expect("write input");
+
+    let result = bin()
+        .args([
+            "--markdown",
+            "--output",
+            output.to_str().unwrap(),
+            "--images-out",
+            images.to_str().unwrap(),
+            input.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run CLI");
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+
+    let markdown = fs::read_to_string(&output).expect("read markdown");
+    assert!(markdown.contains("Spacers below."), "{markdown}");
+    assert!(!markdown.contains("data:image"), "{markdown}");
+    let sidecars: Vec<_> = fs::read_dir(&images)
+        .expect("read images")
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .collect();
+    assert!(!sidecars.is_empty(), "{markdown}");
+    for sidecar in sidecars {
+        let bytes = fs::read(&sidecar).expect("read sidecar");
+        assert!(bytes.starts_with(b"<svg"), "{}", sidecar.display());
+    }
+
+    fs::remove_dir_all(&root).expect("remove scratch directory");
+}
+
+#[test]
+fn cli_leaves_oversize_inline_svg_untouched() {
+    let root = std::env::temp_dir().join(format!(
+        "defuddle-bigsvg-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir_all(&root).expect("create scratch directory");
+    let input = root.join("article.html");
+    let output = root.join("article.md");
+    let images = root.join("images");
+    let padding = "path ".repeat(1200);
+    fs::write(
+        &input,
+        format!(
+            r#"<html><body><script>var icon = "data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="20">{padding}";</script><article><p>Article survives the oversized icon.</p></article><div>filler</div></svg></body></html>"#
+        ),
+    )
+    .expect("write input");
+
+    let result = bin()
+        .args([
+            "--markdown",
+            "--output",
+            output.to_str().unwrap(),
+            "--images-out",
+            images.to_str().unwrap(),
+            input.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run CLI");
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let markdown = fs::read_to_string(&output).expect("read markdown");
+    assert!(
+        markdown.contains("Article survives the oversized icon."),
+        "{markdown}"
+    );
+    assert!(!markdown.contains("data:image"), "{markdown}");
+
+    fs::remove_dir_all(&root).expect("remove scratch directory");
+}
+
+#[test]
 fn cli_requires_output_with_images_out() {
     let result = assert_cmd::Command::from_std(bin())
         .args(["--markdown", "--images-out", "images", "-"])
