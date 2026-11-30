@@ -1027,7 +1027,10 @@ pub(crate) fn remove_content_patterns(doc: &mut Document, content_id: NodeId) {
         text.clear();
         doc.text_content_into(id, &mut text);
         let text_value = text.trim();
-        if share_author_re.is_match(text_value) {
+        if share_author_re.is_match(text_value)
+            && !doc.has_closest(id, &["pre", "code"])
+            && !doc.has_selector_in_subtree(id, "pre, code")
+        {
             let mut target = id;
             for _ in 0..3 {
                 if let Some(p) = doc.parent(target) {
@@ -1774,6 +1777,11 @@ fn remove_social_counter_links(doc: &mut Document, content_id: NodeId) {
     let anchors = doc.query_selector_all_in_subtree(content_id, "a");
     let mut text = String::new();
     for a_id in anchors {
+        if doc.has_closest(a_id, &["pre", "code"])
+            || doc.has_selector_in_subtree(a_id, "pre, code")
+        {
+            continue;
+        }
         text.clear();
         doc.text_content_into(a_id, &mut text);
         let text_value = text.trim();

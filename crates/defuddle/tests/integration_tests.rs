@@ -1126,3 +1126,43 @@ fn voiceover_player_is_removed() {
     let result = parse_with_article_selector(html);
     assert!(!result.content.contains("Audio player controls"), "{}", result.content);
 }
+
+#[test]
+fn author_and_share_tokens_inside_code_are_kept() {
+    let html = r#"<article><h1>Reading results</h1><p>This guide shows how to read the object the parser returns. The parser takes a document, finds the main content, removes clutter such as navigation and sidebars, and returns the cleaned content.</p><pre><code><span class="line">Written by</span>
+<span class="line">Share</span>
+<span class="line">12 Likes</span></code></pre><p><code>3 Comments</code></p><p>That is the whole result.</p></article>"#;
+    let result = parse_with_article_selector(html);
+    assert!(result.content.contains("Written by"), "{}", result.content);
+    assert!(result.content.contains("Share"), "{}", result.content);
+    assert!(result.content.contains("12 Likes"), "{}", result.content);
+    assert!(result.content.contains("3 Comments"), "{}", result.content);
+}
+
+#[test]
+fn nested_lists_after_a_colon_are_kept() {
+    let html = r#"<article><h1>Release Notes</h1><p>This release brings a number of changes to the layout engine. Most of them are small, but a few change default behavior. Read the notes below before you update, and check your configuration file for options that were renamed or removed.</p><p>New layout options include:</p><ul><li>for the scrolling layout:<ul><li>option_one</li><li>option_two</li></ul></li><li>for the stacked layout:<ul><li>option_three</li></ul></li></ul><p>See the documentation for the full list of options.</p></article>"#;
+    let result = defuddle::parse_html(
+        html,
+        defuddle::DefuddleOptions {
+            separate_markdown: true,
+            ..Default::default()
+        },
+    )
+    .expect("article parses");
+    assert!(result.content.contains("option_one"), "{}", result.content);
+}
+
+#[test]
+fn short_page_with_comments_heading_keeps_article_body() {
+    let html = r#"<html><head><title>A short page about foxes</title></head><body><aside class="hidden"><h2>Contents</h2><ol><li><a href="/c1">Chapter 1 of the long book title</a></li><li><a href="/c2">Chapter 2 of the long book title</a></li></ol></aside><main><div class="page"><h1>Short page</h1><p>Red foxes are small, adaptable mammals found across much of the northern hemisphere. They live in forests, grasslands, mountains and even busy cities. Foxes are mostly active at dawn and dusk, when they hunt rodents, rabbits and birds.</p><section><h2>Comments</h2><p>No comments yet.</p></section></div></main></body></html>"#;
+    let result = defuddle::parse_html(
+        html,
+        defuddle::DefuddleOptions {
+            url: Some("https://example.org/p".into()),
+            ..Default::default()
+        },
+    )
+    .expect("page parses");
+    assert!(result.content.contains("Red foxes are small"), "{}", result.content);
+}
