@@ -576,7 +576,14 @@ pub(crate) fn remove_hidden_elements(doc: &mut Document) {
         let class_val = doc.get_attr(id, "class").unwrap_or("");
         if !class_val.is_empty() {
             let tokens: Vec<&str> = class_val.split_whitespace().collect();
+            let element_is_empty = doc.children(id).is_empty();
             for token in tokens {
+                if token.ends_with(":hidden")
+                    && token.split(':').any(|part| part == "empty")
+                    && !element_is_empty
+                {
+                    continue;
+                }
                 if token == "hidden"
                     || token == "invisible"
                     || token.ends_with(":hidden")

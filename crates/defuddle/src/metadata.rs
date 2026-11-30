@@ -151,8 +151,37 @@ fn get_meta_contents(meta_tags: &MetaTags, attr: &str, value: &str) -> Vec<Strin
         .collect()
 }
 
+fn is_unresolved_template_reference(s: &str) -> bool {
+    let Some(rest) = s.strip_prefix('#') else {
+        return false;
+    };
+    let mut chars = rest.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !(first.is_ascii_alphabetic() || first == '_' || first == '$') {
+        return false;
+    }
+    let mut saw_dot = false;
+    let mut segment_len = 1usize;
+    for c in chars {
+        if c == '.' {
+            if segment_len == 0 {
+                return false;
+            }
+            saw_dot = true;
+            segment_len = 0;
+        } else if c.is_ascii_alphanumeric() || c == '_' || c == '$' {
+            segment_len += 1;
+        } else {
+            return false;
+        }
+    }
+    saw_dot && segment_len > 0
+}
+
 fn is_placeholder_value(s: &str) -> bool {
-    if s.contains('{') || s.contains('}') || s.starts_with('#') {
+    if s.contains('{') || s.contains('}') || is_unresolved_template_reference(s) {
         return true;
     }
     !s.chars().any(|c| c.is_alphanumeric())
@@ -1080,5 +1109,20 @@ fn get_author_name(doc: &Document, node: NodeId) -> String {
         text
     } else {
         String::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_placeholder_value;
+
+    #[test]
+    fn placeholder_detection_keeps_hashtag_titles() {
+        assert!(is_placeholder_value("#author.fullName"));
+        assert!(is_placeholder_value("#author.fullName}"));
+        assert!(is_placeholder_value("{{title}}"));
+        assert!(is_placeholder_value(". ."));
+        assert!(!is_placeholder_value("#TidyTuesday week 12"));
+        assert!(!is_placeholder_value("#hashtag"));
     }
 }

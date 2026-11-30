@@ -71,6 +71,14 @@ pub(crate) fn strip_unsafe_elements(doc: &mut crate::dom::Document) {
         }
     }
 
+    // linkedom writes title text unescaped, but browsers parse it as markup
+    // inside math, so a title there can carry an executable payload.
+    for id in doc.query_selector_all("title") {
+        if doc.closest(id, "math").is_some() {
+            doc.remove(id);
+        }
+    }
+
     let all_elements = doc.query_selector_all("*");
     for id in all_elements {
         let tag = doc.tag_name(id);

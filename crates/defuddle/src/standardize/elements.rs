@@ -11,8 +11,24 @@ fn tag_in(tag: &str, candidates: &[&str]) -> bool {
         .any(|candidate| tag.eq_ignore_ascii_case(candidate))
 }
 
+fn is_line_broken_code_block(doc: &Document, code_id: NodeId) -> bool {
+    if doc
+        .query_selector_all_in_subtree(code_id, "br")
+        .is_empty()
+        || doc.closest(code_id, "td").is_some()
+        || doc.closest(code_id, "th").is_some()
+    {
+        return false;
+    }
+    let Some(parent) = doc.parent(code_id) else {
+        return false;
+    };
+    doc.text_content(parent).trim() == doc.text_content(code_id).trim()
+}
+
 /// Preserve author-declared preformatted code when it is represented as a
-/// standalone `<code style="white-space: pre">` element.
+/// standalone `<code style="white-space: pre">` element or as a block whose
+/// lines are separated by explicit `<br>` elements.
 pub(crate) fn standardize_preformatted_elements(doc: &mut Document, content_id: NodeId) {
     let codes = doc.query_selector_all_in_subtree(content_id, "code");
     for code_id in codes {
@@ -20,11 +36,15 @@ pub(crate) fn standardize_preformatted_elements(doc: &mut Document, content_id: 
             continue;
         }
         let style = doc.get_attr(code_id, "style").unwrap_or("").to_lowercase();
-        let Some(value) = style.split("white-space").nth(1) else {
-            continue;
-        };
-        let value = value.trim_start_matches(|c: char| c.is_whitespace() || c == ':');
-        if !value.starts_with("pre") || value.starts_with("pre-") {
+        let preformatted_whitespace = style
+            .split("white-space")
+            .nth(1)
+            .map(|value| {
+                let value = value.trim_start_matches(|c: char| c.is_whitespace() || c == ':');
+                value.starts_with("pre") && !value.starts_with("pre-")
+            })
+            .unwrap_or(false);
+        if !preformatted_whitespace && !is_line_broken_code_block(doc, code_id) {
             continue;
         }
 
@@ -110,6 +130,17 @@ pub(crate) fn remove_empty_elements(doc: &mut Document, content_id: NodeId) {
                 continue;
             }
             if doc.tag_name_is_any(id, &["pre", "code"]) {
+                continue;
+            }
+            let inside_math = doc
+                .parent(id)
+                .is_some_and(|parent| doc.closest(parent, "math").is_some());
+            if inside_math
+                || (doc.tag_name_is(id, "math")
+                    && doc
+                        .get_attr(id, "data-latex")
+                        .is_some_and(|value| !value.trim().is_empty()))
+            {
                 continue;
             }
             if doc.children(id).is_empty() && doc.text_content(id).trim().is_empty() {

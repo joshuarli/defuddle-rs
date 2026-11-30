@@ -1016,3 +1016,49 @@ fn gmail_adapter_extracts_static_thread_messages() {
     assert!(result.content.contains("Thanks!"));
     assert!(!result.content.contains("Quoted history."));
 }
+
+#[test]
+fn line_broken_code_is_wrapped_as_a_block() {
+    let html = r#"<article><h1>Code</h1><p>This example uses explicit line breaks inside code.</p><p><code>first()<br>second()</code></p><p>Inline <code>run()</code> stays in its sentence.</p></article>"#;
+    let result = defuddle::parse_html(
+        html,
+        defuddle::DefuddleOptions {
+            separate_markdown: true,
+            ..Default::default()
+        },
+    )
+    .expect("article parses");
+
+    assert!(result.content.contains("<pre><code"), "{}", result.content);
+    assert!(
+        result.content_markdown.as_deref().is_some_and(|md| md.contains("```\nfirst()\nsecond()\n```")),
+        "{:?}",
+        result.content_markdown
+    );
+    assert!(result.content.contains("<code>run()</code>"));
+}
+
+#[test]
+fn empty_math_nodes_are_preserved() {
+    let html = r#"<article><h1>Math</h1><p>Subscript: <math data-latex="{}_k"><msub><mrow></mrow><mi>k</mi></msub></math> keeps its empty argument slot.</p></article>"#;
+    let result = defuddle::parse_html(html, defuddle::DefuddleOptions::default()).expect("article parses");
+
+    assert!(result.content.contains("<mrow></mrow>"), "{}", result.content);
+}
+
+#[test]
+fn title_inside_math_is_removed() {
+    let html = r#"<article><h1>Math</h1><p>Formula <math><title><img src=x onerror=alert(1)></title><mi>x</mi></math> with a dangerous title.</p></article>"#;
+    let result = defuddle::parse_html(html, defuddle::DefuddleOptions::default()).expect("article parses");
+
+    assert!(!result.content.contains("<title"), "{}", result.content);
+    assert!(!result.content.contains("onerror"), "{}", result.content);
+}
+
+#[test]
+fn empty_hidden_class_only_hides_empty_elements() {
+    let html = r#"<article><h1>Guide</h1><p>These notes explain which elements stay visible.</p><div class="empty:hidden"><p>Kept note.</p></div><div class="empty:hidden"></div><p>Review the notes after reading.</p></article>"#;
+    let result = defuddle::parse_html(html, defuddle::DefuddleOptions::default()).expect("article parses");
+
+    assert!(result.content.contains("Kept note."), "{}", result.content);
+}
