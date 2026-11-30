@@ -1062,3 +1062,67 @@ fn empty_hidden_class_only_hides_empty_elements() {
 
     assert!(result.content.contains("Kept note."), "{}", result.content);
 }
+
+fn parse_with_article_selector(html: &str) -> defuddle::DefuddleResult {
+    defuddle::parse_html(
+        html,
+        defuddle::DefuddleOptions {
+            content_selector: Some("article".into()),
+            ..Default::default()
+        },
+    )
+    .expect("article parses")
+}
+
+#[test]
+fn inline_paragraph_terms_with_anchor_ids_are_kept() {
+    let html = r#"<article><h1>Section 1: Dismissal of claims</h1><p>(1) This section applies where, in proceedings on a claim for damages in respect of personal injury, the court finds that the claimant is entitled to damages in respect of the claim. The court must consider all of the evidence submitted by the parties before reaching its decision on the application.</p><ul><li><p>"<span class="LegTerm" id="term-related-claim">related claim</span>" means a claim for damages made by a person other than the person who made the primary claim.</p></li></ul><div id="related-posts"><p>Read other articles about recent cases.</p></div></article>"#;
+    let result = parse_with_article_selector(html);
+    assert!(result.content.contains("related claim"), "{}", result.content);
+}
+
+#[test]
+fn with_ad_wrappers_keep_article_content() {
+    let html = r#"<article><h1>Reading the research results</h1><p>The opening section introduces a research project and describes how the observations were collected. The team compared several methods over a full season, recording both the measurements and the conditions in which they were taken.</p><div class="with-ad"><div class="ad-zone ad-unit"><p>Advertisement: paid placement.</p></div><blockquote><p>The first continuation explains the measurements behind the chart. Each point represents a separate observation, and the differences between groups reflect changes in the conditions.</p></blockquote></div></article>"#;
+    let result = parse_with_article_selector(html);
+    assert!(result.content.contains("The first continuation"), "{}", result.content);
+    assert!(!result.content.contains("Advertisement: paid placement"), "{}", result.content);
+}
+
+#[test]
+fn data_date_on_content_wrapper_does_not_remove_it() {
+    let html = r#"<article><h1>Learning Through Practice</h1><p class="date" data-date="2026-10-27">October 27, 2026</p><div class="content" data-date="2026-10-27"><p>Practical experience grows through deliberate work on meaningful problems. Choose a small project, understand the constraints, and explain the decisions you make along the way.</p></div></article>"#;
+    let result = parse_with_article_selector(html);
+    assert!(result.content.contains("Practical experience grows"), "{}", result.content);
+    assert!(!result.content.contains("October 27"), "{}", result.content);
+}
+
+#[test]
+fn jumpto_matches_only_standalone_tokens() {
+    let html = r#"<article><h1>Article Sections</h1><p>This invented article demonstrates a publishing layout in which the full text is divided into anchored sections, and the navigation control must be removed while the section wrappers survive.</p><div class="jumpto"><p>Jump navigation that should be removed.</p></div><div class="section ftJumpToAnchor"><h2>First anchored section</h2><p>This section is ordinary article prose and must survive extraction even though its class contains the shorter clutter token as a substring.</p></div></article>"#;
+    let result = parse_with_article_selector(html);
+    assert!(result.content.contains("First anchored section"), "{}", result.content);
+    assert!(!result.content.contains("Jump navigation"), "{}", result.content);
+}
+
+#[test]
+fn headings_with_tailwind_arbitrary_values_are_kept() {
+    let html = r#"<article><p>This article describes a storage system with separate paths for document updates and query requests. Each path has different requirements for latency, capacity, and recovery.</p><h2 class="scroll-mt-[var(--article-breadcrumb-height)]">Storage requirements</h2><p>Document updates arrive continuously and must be recorded durably before they are published. Query requests read prepared records in batches.</p><div class="breadcrumb">Navigation trail that should be removed.</div></article>"#;
+    let result = parse_with_article_selector(html);
+    assert!(result.content.contains("Storage requirements"), "{}", result.content);
+    assert!(!result.content.contains("Navigation trail"), "{}", result.content);
+}
+
+#[test]
+fn structured_table_cells_are_kept() {
+    let html = r#"<article><h1>Guide</h1><table><thead><tr><th>Topic</th></tr></thead><tbody><tr><td>Table body content that must survive selector cleanup.</td></tr></tbody></table><p>The table above holds the information readers need.</p></article>"#;
+    let result = parse_with_article_selector(html);
+    assert!(result.content.contains("Table body content"), "{}", result.content);
+}
+
+#[test]
+fn voiceover_player_is_removed() {
+    let html = r#"<article><h1>Post</h1><p>This post body contains enough text to exercise the extraction pipeline without falling back to another candidate.</p><div aria-label="Voiceover player"><p>Audio player controls.</p></div></article>"#;
+    let result = parse_with_article_selector(html);
+    assert!(!result.content.contains("Audio player controls"), "{}", result.content);
+}

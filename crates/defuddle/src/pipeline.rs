@@ -1,6 +1,8 @@
 use crate::content_utils::count_words;
 use crate::dom::{Document, NodeId};
-use crate::extraction_selectors::{ENTRY_POINT_ELEMENTS, EXACT_SELECTORS, PARTIAL_SELECTORS};
+use crate::extraction_selectors::{
+    ENTRY_POINT_ELEMENTS, EXACT_SELECTORS, INLINE_ELEMENTS, PARTIAL_SELECTORS,
+};
 use crate::scoring;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::OnceLock;
@@ -213,6 +215,7 @@ impl PartialPatternIndex {
                         return true;
                     }
                 } else if pattern == "logo"
+                    || pattern == "jumpto"
                     || pattern.starts_with('-')
                     || pattern.ends_with('-')
                 {
@@ -264,6 +267,78 @@ fn is_inside_pre_or_code(doc: &Document, node: NodeId) -> bool {
     false
 }
 
+fn closest_ancestor_with_tag(doc: &Document, node: NodeId, tag: &str) -> Option<NodeId> {
+    let mut current = doc.parent(node);
+    while let Some(id) = current {
+        if doc.tag_name_is(id, tag) {
+            return Some(id);
+        }
+        current = doc.parent(id);
+    }
+    None
+}
+
+fn is_table_cell_or_row(doc: &Document, node: NodeId) -> bool {
+    if !doc.tag_name_is_any(node, &["tr", "td", "th"]) {
+        return false;
+    }
+    let Some(table) = closest_ancestor_with_tag(doc, node, "table") else {
+        return false;
+    };
+    !doc.query_selector_all_in_subtree(table, "caption, thead, th")
+        .is_empty()
+}
+
+fn is_inside_code_table(doc: &Document, node: NodeId) -> bool {
+    closest_ancestor_with_tag(doc, node, "table")
+        .is_some_and(|table| !doc.query_selector_all_in_subtree(table, "pre").is_empty())
+}
+
+fn is_level_section_heading_id(doc: &Document, node: NodeId, id: &str) -> bool {
+    if id.is_empty() || !doc.tag_name_is(node, "section") {
+        return false;
+    }
+    let class = doc.get_attr(node, "class").unwrap_or("");
+    let has_level = class
+        .split_whitespace()
+        .any(|token| token.to_ascii_lowercase().starts_with("level")
+            && token[5..].chars().all(|c| c.is_ascii_digit())
+            && token.len() > 5);
+    if !has_level {
+        return false;
+    }
+    if id.starts_with("sec-") {
+        return true;
+    }
+    let headings = doc.query_selector_all_in_subtree(node, "h1,h2,h3,h4,h5,h6");
+    let Some(heading) = headings.first() else {
+        return false;
+    };
+    let slug = doc
+        .text_content(*heading)
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    !slug.is_empty() && (id == slug || slug.ends_with(&format!("-{id}")))
+}
+
+fn strip_arbitrary_values(value: &str) -> String {
+    let mut result = String::with_capacity(value.len());
+    let mut in_bracket = false;
+    for c in value.chars() {
+        if c == '[' {
+            in_bracket = true;
+        } else if c == ']' {
+            in_bracket = false;
+        } else if !in_bracket {
+            result.push(c);
+        }
+    }
+    result
+}
+
 fn remove_by_selector_impl(
     doc: &mut Document,
     remove_exact: bool,
@@ -297,9 +372,21 @@ fn remove_by_selector_impl(
             if is_inside_pre_or_code(doc, id) {
                 continue;
             }
+            if is_table_cell_or_row(doc, id) && !is_inside_code_table(doc, id) {
+                continue;
+            }
             doc.remove(id);
         }
 
+        doc.query_selector_all_into("*", &mut matches);
+        for &id in &matches {
+            if doc
+                .get_attr(id, "aria-label")
+                .is_some_and(|value| value.eq_ignore_ascii_case("Voiceover player"))
+            {
+                doc.remove(id);
+            }
+        }
         doc.query_selector_all_into("*", &mut matches);
         for &id in &matches {
             if protected.is_some_and(|protected| protected.contains(&id)) {
@@ -341,13 +428,27 @@ fn remove_by_selector_impl(
             if is_inside_pre_or_code(doc, id) {
                 continue;
             }
+            if is_table_cell_or_row(doc, id) && !is_inside_code_table(doc, id) {
+                continue;
+            }
 
-            let class_val = doc.get_attr(id, "class").unwrap_or("");
+            let raw_class = doc.get_attr(id, "class").unwrap_or("");
+            let class_val = strip_arbitrary_values(raw_class);
             let is_heading = doc.tag_name_is_any(id, &["h1", "h2", "h3", "h4", "h5", "h6"]);
-            let id_val = if is_heading {
+            let tag = doc.tag_name(id).to_lowercase();
+            let inline_in_paragraph = INLINE_ELEMENTS
+                .iter()
+                .any(|candidate| tag == *candidate)
+                && doc.closest(id, "p").is_some();
+            let raw_id = if is_heading || inline_in_paragraph {
                 ""
             } else {
                 doc.get_attr(id, "id").unwrap_or("")
+            };
+            let id_val = if is_level_section_heading_id(doc, id, &raw_id.to_lowercase()) {
+                ""
+            } else {
+                raw_id
             };
             let has_attribute_value = !class_val.is_empty()
                 || (!is_heading
@@ -361,7 +462,7 @@ fn remove_by_selector_impl(
             }
 
             let index = partial_pattern_index();
-            let matched = index.matches(class_val, false)
+            let matched = index.matches(&class_val, false)
                 || (!is_heading
                     && PARTIAL_DATA_ATTRIBUTES.iter().any(|&name| {
                         doc.get_attr(id, name)
@@ -374,13 +475,13 @@ fn remove_by_selector_impl(
                 if partial_attribute_contains(
                     doc,
                     id,
-                    class_val,
+                    &class_val,
                     !is_heading,
                     "reference-accessdate",
                 ) {
                     continue;
                 }
-                if partial_attribute_contains(doc, id, class_val, !is_heading, "author-bio") && {
+                if partial_attribute_contains(doc, id, &class_val, !is_heading, "author-bio") && {
                     let mut ancestor = doc.parent(id);
                     let mut inside_article = false;
                     while let Some(current) = ancestor {
@@ -394,7 +495,7 @@ fn remove_by_selector_impl(
                 } {
                     continue;
                 }
-                if partial_attribute_contains(doc, id, class_val, !is_heading, "sidebar-content")
+                if partial_attribute_contains(doc, id, &class_val, !is_heading, "sidebar-content")
                     && crate::content_utils::count_words(&doc.text_content(id)) >= 80
                     && doc.has_selector_in_subtree(id, "p")
                 {
@@ -483,10 +584,29 @@ fn partial_pattern_matches(haystack: &str, pattern: &str) -> bool {
     if pattern == "logo" {
         return is_token_edge_match(haystack, pattern);
     }
+    if pattern == "jumpto" {
+        return is_ascii_alnum_bounded_match(haystack, pattern);
+    }
     if pattern.starts_with('-') || pattern.ends_with('-') {
         return is_word_boundary_match(haystack, pattern);
     }
     true
+}
+
+fn is_ascii_alnum_bounded_match(haystack: &str, pattern: &str) -> bool {
+    let mut offset = 0;
+    while let Some(relative_pos) = find_ascii_case_insensitive(&haystack[offset..], pattern) {
+        let pos = offset + relative_pos;
+        let end = pos + pattern.len();
+        let before_is_alnum = pos > 0
+            && haystack.as_bytes()[pos - 1].is_ascii_alphanumeric();
+        let after_is_alnum = end < haystack.len() && haystack.as_bytes()[end].is_ascii_alphanumeric();
+        if !before_is_alnum && !after_is_alnum {
+            return true;
+        }
+        offset = end;
+    }
+    false
 }
 
 fn is_word_boundary_match(haystack: &str, pattern: &str) -> bool {
