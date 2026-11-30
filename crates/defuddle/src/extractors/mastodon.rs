@@ -211,7 +211,7 @@ impl MastodonExtractor {
             for &wrapper in &reply_wrappers {
                 let wrapper_handle = short_handle(&full_handle(doc, wrapper));
 
-                if !thread_ended && wrapper_handle == main_handle {
+                if !thread_ended && !main_handle.is_empty() && wrapper_handle == main_handle {
                     let thread_content = Self::post_content(doc, wrapper);
                     if !thread_content.is_empty() {
                         post_parts.push(thread_content);
@@ -371,7 +371,7 @@ mod tests {
             MastodonExtractor.extract(&doc, "https://mastodon.example/@alice/1");
         let thread_end = extraction
             .content_html
-            .find("## Comments")
+            .find("Comments")
             .unwrap_or(usize::MAX);
         let thread_pos = extraction
             .content_html
@@ -383,6 +383,30 @@ mod tests {
         );
         assert!(!extraction.content_html.contains("invisible"));
         assert!(extraction.content_html.contains("example.com/x</span></a>"));
+    }
+
+    #[test]
+    fn replies_without_handles_do_not_join_the_post() {
+        let doc = Document::parse(
+            r#"<html><body>
+            <div class="detailed-status__wrapper">
+                <div class="status__content"><div class="status__content__text"><p>Main post body.</p></div></div>
+            </div>
+            <div class="status__wrapper"><div class="status" data-id="2">
+                <div class="status__content__text"><p>Reply without a handle.</p></div>
+            </div></div>
+            </body></html>"#,
+        );
+        let extraction = MastodonExtractor.extract(&doc, "https://mastodon.example/@alice/1");
+        let comments = extraction
+            .content_html
+            .find("Comments")
+            .unwrap_or(usize::MAX);
+        let reply = extraction
+            .content_html
+            .find("Reply without a handle.")
+            .expect("reply extracted");
+        assert!(reply > comments, "reply without handles stays in comments");
     }
 
     #[test]

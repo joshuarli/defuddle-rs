@@ -839,7 +839,7 @@ fn hackernews_adapter_handles_listing_and_more_link() {
           <td class="titleline"><a href="https://example.com/story">A story</a></td>
           <span class="sitestr">example.com</span>
         </tr><tr><td class="subtext"><span class="score">10 points</span>
-          <a class="hnuser">alice</a><a href="item?id=42">3 comments</a>
+          <a href="user?id=alice">alice</a><a href="item?id=42">3 comments</a>
         </td></tr></table>
         <a class="morelink" href="news?p=2">More</a>
         </body></html>
@@ -876,7 +876,7 @@ fn hackernews_adapter_handles_posts_without_comments() {
         <html><head><title>A post | Hacker News</title></head><body>
         <table class="fatitem"><tr class="athing" id="42">
           <td class="titleline"><a href="https://example.com/story">A post</a></td>
-          <a class="hnuser">alice</a><span class="age" title="2025-01-15T12:00:00 1736942400">today</span>
+          <a href="user?id=alice">alice</a><span class="age" title="2025-01-15T12:00:00 1736942400">today</span>
           <div class="toptext"><p class="page-body" style="color:red" onclick="bad()">
             Post body. <a href="javascript:alert(1)">Unsafe link</a>
             <script>alert('bad')</script>
@@ -1165,4 +1165,27 @@ fn short_page_with_comments_heading_keeps_article_body() {
     )
     .expect("page parses");
     assert!(result.content.contains("Red foxes are small"), "{}", result.content);
+}
+
+#[test]
+fn substack_adapter_reads_preloads_json_script() {
+    let html = r#"
+        <html><head></head><body>
+        <script id="preloads-json">{"post":{"title":"JSON post","publishedBylines":[{"name":"Ada Lovelace"}],"body_html":"<p>Body from preloads JSON.</p>"}}</script>
+        </body></html>
+    "#;
+
+    let result = defuddle::parse_html(
+        html,
+        defuddle::DefuddleOptions {
+            extractor: Some("substack".into()),
+            url: Some("https://substack.com/p/json-post".into()),
+            ..Default::default()
+        },
+    )
+    .expect("Substack preloads-json extraction succeeds");
+
+    assert_eq!(result.title, "JSON post");
+    assert_eq!(result.author, "Ada Lovelace");
+    assert!(result.content.contains("Body from preloads JSON."));
 }

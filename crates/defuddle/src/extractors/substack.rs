@@ -134,6 +134,8 @@ fn detect_mode(doc: &Document) -> Option<SubstackMode> {
     if doc.query_selector_all("script").into_iter().any(|sc| {
         let text = doc.text_content(sc);
         text.contains("window._preloads") && text.contains("body_html")
+    }) || doc.query_selector_all("script#preloads-json").into_iter().any(|sc| {
+        doc.text_content(sc).contains("body_html")
     }) {
         return Some(SubstackMode::Preload);
     }
@@ -307,7 +309,44 @@ fn cleanup_body_dom(doc: &mut Document, root: NodeId) {
     }
 }
 
+fn post_from_json(data: &deser_value::Value) -> Option<(String, String, String, String)> {
+    let post = crate::schema::object_value(data, "post")
+        .or_else(|| {
+            crate::schema::object_value(data, "feedData")
+                .and_then(|f| crate::schema::object_value(f, "initialPost"))
+                .and_then(|p| crate::schema::object_value(p, "post"))
+        })?;
+    let title = crate::schema::object_value(post, "title")
+        .and_then(crate::schema::as_str)
+        .unwrap_or("")
+        .to_string();
+    let author = crate::schema::object_value(post, "publishedBylines")
+        .and_then(crate::schema::as_array)
+        .and_then(|arr| arr.first())
+        .and_then(|b| crate::schema::object_value(b, "name"))
+        .and_then(crate::schema::as_str)
+        .unwrap_or("")
+        .to_string();
+    let body = crate::schema::object_value(post, "body_html")
+        .and_then(crate::schema::as_str)
+        .unwrap_or("")
+        .to_string();
+    if body.is_empty() {
+        return None;
+    }
+    Some((body, title, author, "Substack".to_string()))
+}
+
 fn substack_preload(doc: &Document) -> (String, String, String, String) {
+    for sc in doc.query_selector_all("script#preloads-json") {
+        let text = doc.text_content(sc);
+        if let Ok(data) = crate::schema::parse_json_value(text.trim())
+            && let Some(post) = post_from_json(&data)
+        {
+            return post;
+        }
+    }
+
     let scripts = doc.query_selector_all("script");
     for sc in scripts {
         let text = doc.text_content(sc);
@@ -330,28 +369,9 @@ fn substack_preload(doc: &Document) -> (String, String, String, String) {
             let inner: String = chars[start..i].iter().collect();
             if let Ok(json_str) = deser_json::from_str::<String>(&format!("\"{}\"", inner))
                 && let Ok(data) = crate::schema::parse_json_value(&json_str)
-                && let Some(post) = crate::schema::object_value(&data, "feedData")
-                    .and_then(|f| crate::schema::object_value(f, "initialPost"))
-                    .and_then(|p| crate::schema::object_value(p, "post"))
+                && let Some(post) = post_from_json(&data)
             {
-                let title = crate::schema::object_value(post, "title")
-                    .and_then(crate::schema::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                let author = crate::schema::object_value(post, "publishedBylines")
-                    .and_then(crate::schema::as_array)
-                    .and_then(|arr| arr.first())
-                    .and_then(|b| crate::schema::object_value(b, "name"))
-                    .and_then(crate::schema::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                let body = crate::schema::object_value(post, "body_html")
-                    .and_then(crate::schema::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                if !body.is_empty() {
-                    return (body, title, author, "Substack".to_string());
-                }
+                return post;
             }
             break;
         }

@@ -73,7 +73,7 @@ fn extract_listing(doc: &Document) -> SiteExtraction {
             .unwrap_or_default();
         let author = subtext
             .and_then(|id| {
-                doc.query_selector_all_in_subtree(id, ".hnuser")
+                doc.query_selector_all_in_subtree(id, "a[href^=\"user?id\"]")
                     .first()
                     .copied()
             })
@@ -250,7 +250,7 @@ fn append_comment(
     let wrapper = builder.element(parent, "div", &[("class", "comment")]);
     let metadata = builder.element(wrapper, "div", &[("class", "comment-metadata")]);
     let author = doc
-        .query_selector_all_in_subtree(comment, ".hnuser")
+        .query_selector_all_in_subtree(comment, "a[href^=\"user?id\"]")
         .first()
         .map(|id| doc.text_content(*id).trim().to_string())
         .unwrap_or_else(|| "[deleted]".into());
@@ -387,7 +387,7 @@ fn post_title(doc: &Document, comment_page: bool) -> String {
 }
 
 fn post_author(doc: &Document) -> String {
-    doc.query_selector_all(".hnuser")
+    doc.query_selector_all("a[href^=\"user?id\"]")
         .first()
         .map(|id| doc.text_content(*id).trim().to_string())
         .unwrap_or_default()
