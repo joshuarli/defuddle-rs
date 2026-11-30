@@ -1189,3 +1189,19 @@ fn substack_adapter_reads_preloads_json_script() {
     assert_eq!(result.author, "Ada Lovelace");
     assert!(result.content.contains("Body from preloads JSON."));
 }
+
+#[test]
+fn loose_task_list_items_keep_checkboxes() {
+    let html = r#"<article><h1>Release checklist</h1><p>Before we ship the next version of the app, we go through every step below and tick them off one at a time so nothing gets missed.</p><ul><li><p><input type="checkbox" checked> Update the changelog.</p></li><li><p><input type="checkbox"> Run the test suite.</p></li></ul></article>"#;
+    let result = defuddle::parse_html(
+        html,
+        defuddle::DefuddleOptions {
+            separate_markdown: true,
+            ..Default::default()
+        },
+    )
+    .expect("article parses");
+    let md = result.content_markdown.unwrap_or_default();
+    assert!(md.contains("- [x] Update the changelog."), "{md}");
+    assert!(md.contains("- [ ] Run the test suite."), "{md}");
+}

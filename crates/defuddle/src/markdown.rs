@@ -1108,8 +1108,24 @@ fn process_inline_markdown_line(line: &str) -> Cow<'_, str> {
     let line = remove_backreferences_line(line);
     let line = fix_inline_spacing_line_stateful(line);
     let line = normalize_escaped_markdown_line(line);
+    let line = unescape_task_marker_line(line);
     let line = normalize_url_parentheses_line(line);
     format_link_destinations_line(line)
+}
+
+fn unescape_task_marker_line(line: Cow<'_, str>) -> Cow<'_, str> {
+    let trimmed = line.trim_start().trim_start_matches('>').trim_start();
+    let is_list_item = trimmed.starts_with("- ")
+        || trimmed.starts_with("* ")
+        || trimmed.starts_with("+ ")
+        || trimmed.split_once(". ").is_some_and(|(prefix, rest)| {
+            !rest.is_empty() && prefix.chars().all(|c| c.is_ascii_digit())
+        });
+    if !is_list_item {
+        return line;
+    }
+    let line = replace_if_changed(line, "\\[x\\]", "[x]");
+    replace_if_changed(line, "\\[ \\]", "[ ]")
 }
 
 fn fix_inline_spacing_line_stateful(line: Cow<'_, str>) -> Cow<'_, str> {
@@ -1736,14 +1752,47 @@ fn convert_footnotes_to_markdown<'a>(html: Cow<'a, str>) -> Cow<'a, str> {
 
 fn convert_task_lists<'a>(html: Cow<'a, str>) -> Cow<'a, str> {
     let re_checked = CHECKED_CHECKBOX_RE.get_or_init(|| {
-        regex_lite::Regex::new(r#"<li[^>]*>\s*<input[^>]*type="checkbox"[^>]*checked[^>]*>\s*"#)
-            .unwrap()
+        regex_lite::Regex::new(
+            r#"<li[^>]*>\s*(?:<p[^>]*>\s*)?<input[^>]*type="checkbox"[^>]*checked[^>]*>\s*"#,
+        )
+        .unwrap()
     });
     let re_unchecked = UNCHECKED_CHECKBOX_RE.get_or_init(|| {
-        regex_lite::Regex::new(r#"<li[^>]*>\s*<input[^>]*type="checkbox"[^>]*>\s*"#).unwrap()
+        regex_lite::Regex::new(
+            r#"<li[^>]*>\s*(?:<p[^>]*>\s*)?<input[^>]*type="checkbox"[^>]*>\s*"#,
+        )
+        .unwrap()
     });
-    let html = replace_all_if_changed(html, re_checked, "<li>[x] ");
-    replace_all_if_changed(html, re_unchecked, "<li>[ ] ")
+    let html = if re_checked.is_match(&html) {
+        Cow::Owned(
+            re_checked
+                .replace_all(&html, |caps: &regex_lite::Captures| {
+                    if caps[0].contains("<p") {
+                        "<li><p>[x] "
+                    } else {
+                        "<li>[x] "
+                    }
+                })
+                .into_owned(),
+        )
+    } else {
+        html
+    };
+    if re_unchecked.is_match(&html) {
+        Cow::Owned(
+            re_unchecked
+                .replace_all(&html, |caps: &regex_lite::Captures| {
+                    if caps[0].contains("<p") {
+                        "<li><p>[ ] "
+                    } else {
+                        "<li>[ ] "
+                    }
+                })
+                .into_owned(),
+        )
+    } else {
+        html
+    }
 }
 
 /// Get the best image URL from a srcset attribute.
