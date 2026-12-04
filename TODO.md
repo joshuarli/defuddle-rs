@@ -31,7 +31,7 @@ Next: 16
 ### DEFR-10 · P3 · Decide whether to retire profiling snapshot machinery
 
 - **Area:** Needs owner · profiling
-- **Where:** crates/defuddle/src/lib.rs:525; crates/defuddle/src/analysis.rs
+- **Where:** crates/defuddle/src/lib.rs (analysis snapshot and overlay phases); crates/defuddle/src/analysis.rs
 - **Problem:** Profiling constructs a structural snapshot and empty mutation overlay solely to report their named timings; overlay mutation operations have only unit-test consumers. Maintaining this machinery costs code and profiling work, but removing it changes the phases exposed by parse_html_profiled when profile is enabled.
 - **Recommendation:** Decide whether consumers may lose the analysis snapshot and analysis overlay timing phases; if so remove the machinery and its isolated tests together.
 - **Fix with:** debloat
