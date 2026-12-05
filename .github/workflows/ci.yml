@@ -31,7 +31,7 @@ jobs:
         with:
           toolchain: nightly-2026-09-15
           components: rust-src, llvm-tools
-      - uses: laputa-systems/buildlib/setup@2da717c9157b9312f88972fd944c1f1f2a59d6af # v0.10.0
+      - uses: laputa-systems/buildlib/setup@93bc21bee5531eab4793e7a66649767d8bdd4337 # v0.13.0
         with:
           tools: kache
           lock: .github/tools.lock.json
@@ -54,9 +54,9 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup target add wasm32-unknown-unknown
-      - uses: laputa-systems/buildlib/setup@2da717c9157b9312f88972fd944c1f1f2a59d6af # v0.10.0
+      - uses: laputa-systems/buildlib/setup@93bc21bee5531eab4793e7a66649767d8bdd4337 # v0.13.0
         with:
-          tools: kache
+          tools: kache node
           lock: .github/tools.lock.json
       - id: repomod-kache
         uses: laputa-systems/buildlib/kache-restore@2da717c9157b9312f88972fd944c1f1f2a59d6af # v0.10.0
