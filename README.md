@@ -62,7 +62,7 @@ By default, the command writes cleaned HTML to standard output. `--markdown` wri
 | `-f`, `--frontmatter` | Output metadata frontmatter; add `--markdown` to include the article body. |
 | `-p`, `--property NAME` | Output one value: `title`, `author`, `description`, `domain`, `favicon`, `image`, `language`, `published`, `site`, or `content`. |
 | `-o`, `--output FILE` | Write output to a file. |
-| `--images-out DIR` | Extract inline `data:image` bytes to DIR, rewrite image references to paths relative to `--output`, and neutralize lazy-image attributes that would override those paths. Requires `--output`. |
+| `--images-out DIR` | Extract inline `data:image` bytes and supported raster images from Onefile `.u.zip.html` archives. Write paths relative to `--output`. In Onefile article content, omit images with no local source. Requires `--output`. |
 | `--url URL` | Set the document URL for metadata and relative-link resolution. It does not fetch the URL. |
 | `--extractor NAME` | Force a site adapter: `hackernews`, `substack`, `reddit`, `github`, `gmail`, `chatgpt`, `mastodon`, or `twitter`. |
 | `--debug` | Include the content selector in `--json` output. Set `DEFUDDLE_PROFILE=1` for phase timings. |

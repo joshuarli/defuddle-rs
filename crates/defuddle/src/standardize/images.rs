@@ -1,5 +1,40 @@
 use crate::dom::{Document, NodeId};
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
+
+pub(crate) fn localize_images(
+    doc: &mut Document,
+    content_id: NodeId,
+    paths: &FxHashMap<String, String>,
+) {
+    let from_srcset = |set: &str| {
+        let saved: Vec<_> = set
+            .split(',')
+            .map(str::trim)
+            .filter(|item| item.split_whitespace().next().is_some_and(|url| paths.contains_key(url)))
+            .collect();
+        get_best_src_url(&saved.join(", "))
+            .or_else(|| saved.first()?.split_whitespace().next().map(str::to_owned))
+            .and_then(|url| paths.get(&url))
+    };
+    for id in doc.query_selector_all_in_subtree(content_id, "img") {
+        let local = doc.get_attr(id, "srcset").and_then(from_srcset)
+            .or_else(|| doc.get_attr(id, "src").and_then(|src| paths.get(src.trim())))
+            .or_else(|| {
+                let picture = doc.closest(id, "picture")?;
+                doc.query_selector_all_in_subtree(picture, "source").into_iter()
+                    .find_map(|source| doc.get_attr(source, "srcset").and_then(from_srcset))
+            });
+        if let Some(path) = local {
+            doc.set_attr(id, "src", path);
+            doc.remove_attr(id, "srcset");
+        } else {
+            doc.remove(id);
+        }
+    }
+    for id in doc.query_selector_all_in_subtree(content_id, "picture source") {
+        doc.remove(id);
+    }
+}
 pub(crate) fn recover_noscript_images(doc: &mut Document, content_id: NodeId) {
     let noscripts = doc.query_selector_all_in_subtree(content_id, "noscript");
     for ns_id in noscripts {

@@ -1,7 +1,9 @@
 use std::fs;
 use std::io::{self, IsTerminal, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process;
+
+use rustc_hash::FxHashMap;
 
 mod sidecar;
 
@@ -28,7 +30,7 @@ const OPTIONS: &[OptionSpec] = &[
     OptionSpec { kind: OptionKind::Frontmatter, short: Some('f'), longs: &["frontmatter"], value: None, description: "Output metadata frontmatter; add --markdown for the body" },
     OptionSpec { kind: OptionKind::Property, short: Some('p'), longs: &["property"], value: Some("NAME"), description: "Output one value: title, author, description, domain, favicon, image, language, published, site, or content" },
     OptionSpec { kind: OptionKind::Output, short: Some('o'), longs: &["output"], value: Some("FILE"), description: "Write output to FILE instead of stdout" },
-    OptionSpec { kind: OptionKind::ImagesOut, short: None, longs: &["images-out"], value: Some("DIR"), description: "Extract inline images to DIR and reference them relatively (requires --output)" },
+    OptionSpec { kind: OptionKind::ImagesOut, short: None, longs: &["images-out"], value: Some("DIR"), description: "Extract inline and Onefile archive images to DIR (requires --output)" },
     OptionSpec { kind: OptionKind::Url, short: None, longs: &["url"], value: Some("URL"), description: "Set document URL for metadata and relative URL resolution (no fetch)" },
     OptionSpec { kind: OptionKind::Debug, short: None, longs: &["debug"], value: None, description: "Include the content selector in JSON output" },
     OptionSpec { kind: OptionKind::Extractor, short: None, longs: &["extractor"], value: Some("NAME"), description: "Force a site extractor: hackernews, substack, reddit, github, gmail, chatgpt, mastodon, or twitter" },
@@ -45,6 +47,7 @@ const FOOTER: &str = "Maintained by Joshua Li: https://github.com/joshuarli/defu
 struct CliInput {
     source_html: String,
     page_url: Option<String>,
+    local_images: Option<FxHashMap<String, String>>,
 }
 
 fn main() {
@@ -121,9 +124,11 @@ fn run() -> Result<(), String> {
             );
     }
 
-    let mut cli_input = read_cli_input(&input_source)?;
-    if let Some(ref images_dir) = images_out {
-        let output = output_path.as_ref().ok_or("--images-out requires --output FILE")?;
+    let sidecar_paths = images_out.as_deref().zip(output_path.as_deref());
+    let mut cli_input = read_cli_input(&input_source, sidecar_paths)?;
+    if let Some((images_dir, output)) = sidecar_paths
+        && cli_input.local_images.is_none()
+    {
         cli_input.source_html = sidecar::prepare_sidecars(&cli_input.source_html, images_dir, output)?;
     }
     if page_url.is_none() {
@@ -138,8 +143,11 @@ fn run() -> Result<(), String> {
         ..Default::default()
     };
 
-    let parsed_page = defuddle::parse_html(&cli_input.source_html, options)
-        .map_err(|e| format!("Parse error: {e}"))?;
+    let parsed_page = match &cli_input.local_images {
+        Some(images) => defuddle::parse_html_with_local_images(&cli_input.source_html, options, images),
+        None => defuddle::parse_html(&cli_input.source_html, options),
+    }
+    .map_err(|e| format!("Parse error: {e}"))?;
     eprintln!(
         "defuddle: detected extractor: {}",
         parsed_page.extractor_type.as_deref().unwrap_or("generic")
@@ -215,7 +223,10 @@ fn run() -> Result<(), String> {
     Ok(())
 }
 
-fn read_cli_input(input_source: &Option<String>) -> Result<CliInput, String> {
+fn read_cli_input(
+    input_source: &Option<String>,
+    sidecar_paths: Option<(&Path, &Path)>,
+) -> Result<CliInput, String> {
     let bytes = match input_source {
         Some(path) if path == "-" || path.is_empty() => {
             let mut buf = Vec::new();
@@ -241,7 +252,7 @@ fn read_cli_input(input_source: &Option<String>) -> Result<CliInput, String> {
         return read_single_file_cli_archive(&bytes);
     }
     if is_onefile_archive(&bytes) {
-        return read_onefile_archive(&bytes);
+        return read_onefile_archive(&bytes, sidecar_paths);
     }
 
     let source_html =
@@ -249,6 +260,7 @@ fn read_cli_input(input_source: &Option<String>) -> Result<CliInput, String> {
     Ok(CliInput {
         source_html,
         page_url: None,
+        local_images: None,
     })
 }
 
@@ -259,7 +271,7 @@ fn is_onefile_archive(bytes: &[u8]) -> bool {
             || bytes.windows(4).any(|window| window == b"PK\x05\x06"))
 }
 
-fn read_onefile_archive(bytes: &[u8]) -> Result<CliInput, String> {
+fn read_onefile_archive(bytes: &[u8], sidecar_paths: Option<(&Path, &Path)>) -> Result<CliInput, String> {
     let archive = rawzip::ZipArchive::from_slice(bytes)
         .map_err(|e| format!("Cannot read Onefile archive: {e}"))?;
     let (wayfinder, method) = find_archive_entry(&archive, "metadata.json")
@@ -301,11 +313,19 @@ fn read_onefile_archive(bytes: &[u8]) -> Result<CliInput, String> {
             break;
         }
     }
-    let source_html =
+    let mut source_html =
         String::from_utf8(html.to_vec()).map_err(|e| format!("Input is not valid UTF-8: {e}"))?;
+    let local_images = if let Some((images_dir, output)) = sidecar_paths {
+        let (rewritten, paths) = sidecar::prepare_onefile_sidecars(&source_html, &archive, object, images_dir, output)?;
+        source_html = rewritten;
+        Some(paths)
+    } else {
+        None
+    };
     Ok(CliInput {
         source_html,
         page_url,
+        local_images,
     })
 }
 
@@ -360,6 +380,7 @@ fn read_single_file_cli_archive(bytes: &[u8]) -> Result<CliInput, String> {
     Ok(CliInput {
         source_html,
         page_url: archive_url,
+        local_images: None,
     })
 }
 

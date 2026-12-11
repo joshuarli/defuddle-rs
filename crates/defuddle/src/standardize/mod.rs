@@ -11,7 +11,7 @@ mod whitespace;
 
 // Re-exports for external callers
 pub(crate) use callouts::convert_alert_elements;
-pub(crate) use images::remove_small_images;
+pub(crate) use images::{localize_images, remove_small_images};
 pub(crate) use urls::resolve_urls;
 
 use elements::{

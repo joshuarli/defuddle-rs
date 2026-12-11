@@ -79,6 +79,50 @@ fn cli_reads_onefile_polyglot_archive() {
 }
 
 #[test]
+fn cli_localizes_onefile_archive_images() {
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/onefile-images.u.zip.html");
+    let original = fs::read(&fixture).expect("read Onefile fixture");
+    let archive = rawzip::ZipArchive::from_slice(original.as_slice()).expect("read Onefile ZIP");
+    let root = std::env::temp_dir().join(format!("defuddle-onefile-images-{}", std::process::id()));
+    fs::create_dir(&root).expect("create scratch directory");
+    let output = root.join("article.md");
+    let images = root.join("saved images");
+    let run = || {
+        bin().arg("--markdown").arg("--output").arg(&output)
+            .arg("--images-out").arg(&images).arg(&fixture)
+            .output().expect("run CLI")
+    };
+
+    let result = run();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    let markdown = fs::read_to_string(&output).expect("read Markdown");
+    assert_eq!(markdown.matches("![](saved%20images/image-1.png)").count(), 2, "{markdown}");
+    assert!(!markdown.contains("onefile-missing"), "{markdown}");
+    assert!(!markdown.contains("https://"), "{markdown}");
+    assert_eq!(fs::read_dir(&images).expect("read images").count(), 1);
+    let file = images.join("image-1.png");
+    let localized = fs::read(&file).expect("read exact image bytes");
+    let mut entries = archive.entries();
+    for name in ["resources/0.png", "resources/1.png"] {
+        let entry = entries.next_entry().expect("read entry").expect("image entry");
+        assert_eq!(entry.file_path().as_ref(), name.as_bytes());
+        assert_eq!(archive.get_entry(entry.wayfinder()).expect("read image").data(), localized);
+    }
+    assert_eq!(fs::read(&fixture).expect("read fixture again"), original);
+    assert!(run().status.success());
+    assert_eq!(fs::read_to_string(&output).expect("read replayed output"), markdown);
+
+    fs::write(&file, b"existing caller file").expect("place existing file");
+    let result = run();
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("Sidecar image already exists"));
+    assert_eq!(fs::read(&file).expect("read preserved file"), b"existing caller file");
+    assert_eq!(fs::read_to_string(&output).expect("read preserved Markdown"), markdown);
+    fs::remove_dir_all(&root).expect("remove scratch directory");
+}
+
+#[test]
 fn cli_reports_zip_errors_for_empty_or_truncated_single_file_archives() {
     let mut empty = Vec::new();
     rawzip::ZipArchiveWriter::new(&mut empty).finish().expect("finish empty ZIP");

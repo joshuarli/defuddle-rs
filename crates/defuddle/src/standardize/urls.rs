@@ -2,7 +2,12 @@ use std::borrow::Cow;
 
 use crate::dom::{Document, NodeId};
 
-pub(crate) fn resolve_urls(doc: &mut Document, content_id: NodeId, page_url: &str) {
+pub(crate) fn resolve_urls(
+    doc: &mut Document,
+    content_id: NodeId,
+    page_url: &str,
+    preserve_image_sources: bool,
+) {
     if !page_url.contains("://") {
         return;
     }
@@ -11,7 +16,12 @@ pub(crate) fn resolve_urls(doc: &mut Document, content_id: NodeId, page_url: &st
     let all_els = doc.query_selector_all_in_subtree(content_id, "*");
 
     for id in all_els {
+        let preserve = preserve_image_sources
+            && (doc.tag_name_is(id, "img") || doc.tag_name_is(id, "source"));
         for attr_name in &url_attrs {
+            if preserve && matches!(*attr_name, "src" | "srcset" | "data-src" | "data-srcset") {
+                continue;
+            }
             if let Some(value) = doc.get_attr(id, attr_name) {
                 let trimmed = value.trim();
                 if trimmed.is_empty()
