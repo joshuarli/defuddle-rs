@@ -66,6 +66,7 @@ mod standardize;
 
 use deser::Serialize;
 use deser_value::{Map, Seq, Value};
+use rustc_hash::FxHashMap;
 
 pub use content_utils::is_absolute_url;
 pub use extractors::adapter_names;
@@ -185,6 +186,7 @@ struct GenericPipelineConfig<'a> {
     meta_tags: &'a [MetaTag],
     schema_org_data: &'a [Value],
     page_url: &'a str,
+    local_images: Option<&'a FxHashMap<String, String>>,
     remove_exact: bool,
     remove_partial: bool,
     remove_hidden: bool,
@@ -209,7 +211,17 @@ pub fn parse_html(
     source_html: &str,
     defuddle_options: DefuddleOptions,
 ) -> Result<DefuddleResult, DefuddleError> {
-    parse_html_internal(source_html, defuddle_options).map(|(result, _)| result)
+    parse_html_internal(source_html, defuddle_options, None).map(|(result, _)| result)
+}
+
+/// Parse archived HTML using caller-provided local URLs for image sources.
+/// Images with no mapped source are omitted from the article.
+pub fn parse_html_with_local_images(
+    source_html: &str,
+    defuddle_options: DefuddleOptions,
+    local_images: &FxHashMap<String, String>,
+) -> Result<DefuddleResult, DefuddleError> {
+    parse_html_internal(source_html, defuddle_options, Some(local_images)).map(|(result, _)| result)
 }
 
 /// Parse HTML and return structured timings for every measured pipeline phase.
@@ -221,7 +233,7 @@ pub fn parse_html_profiled(
     source_html: &str,
     defuddle_options: DefuddleOptions,
 ) -> Result<(DefuddleResult, ParseProfile), DefuddleError> {
-    parse_html_internal(source_html, defuddle_options).map(|(result, diagnostics)| {
+    parse_html_internal(source_html, defuddle_options, None).map(|(result, diagnostics)| {
         (
             result,
             ParseProfile {
@@ -257,6 +269,7 @@ fn parse_source_html(source_html: &str) -> Document {
 fn parse_html_internal(
     source_html: &str,
     defuddle_options: DefuddleOptions,
+    local_images: Option<&FxHashMap<String, String>>,
 ) -> Result<(DefuddleResult, pipeline::Diagnostics), DefuddleError> {
     let mut diagnostics = pipeline::Diagnostics::default();
     let mut doc = diagnostics.measure("parsing", || parse_source_html(source_html));
@@ -317,7 +330,7 @@ fn parse_html_internal(
             elapsed_nanos,
         });
         drop(std::mem::replace(&mut context.doc, Document::empty()));
-        let mut parsed_page = site_result(extraction, name, &mut context);
+        let mut parsed_page = site_result(extraction, name, &mut context, local_images);
         context.diagnostics.report_if_requested();
         if defuddle_options.profile {
             parsed_page.parse_time = context.diagnostics.total_nanos() as u64 / 1_000_000;
@@ -331,6 +344,7 @@ fn parse_html_internal(
         meta_tags: &meta_tags,
         schema_org_data: &schema_org_data,
         page_url,
+        local_images,
         remove_exact,
         remove_partial,
         remove_hidden,
@@ -355,7 +369,8 @@ fn parse_html_internal(
         diagnostics: context.diagnostics,
         is_simple_redirect: context.is_simple_redirect,
     };
-    let (parsed_page, diagnostics) = parse_internal(context, pruned.then_some(&prune_registry));
+    let (parsed_page, diagnostics) =
+        parse_internal(context, pruned.then_some(&prune_registry), local_images);
     Ok((parsed_page, diagnostics))
 }
 
@@ -363,18 +378,27 @@ fn site_result(
     mut extraction: extractors::SiteExtraction,
     extractor_type: &str,
     context: &mut pipeline::ExtractionContext<'_>,
+    local_images: Option<&FxHashMap<String, String>>,
 ) -> DefuddleResult {
     sanitize::strip_unsafe_elements(&mut extraction.extracted_content.document);
     standardize::resolve_urls(
         &mut extraction.extracted_content.document,
         extraction.extracted_content.root,
         context.page_url,
+        local_images.is_some(),
     );
     standardize::standardize_extractor_output(
         &mut extraction.extracted_content.document,
         extraction.extracted_content.root,
         context.defuddle_options.debug,
     );
+    if let Some(images) = local_images {
+        standardize::localize_images(
+            &mut extraction.extracted_content.document,
+            extraction.extracted_content.root,
+            images,
+        );
+    }
     let mut variables = extraction.variables;
     let content_html = extraction.extracted_content.html();
     let content_markdown = context.defuddle_options.separate_markdown.then(|| {
@@ -432,6 +456,7 @@ fn site_result(
 fn parse_internal(
     mut context: pipeline::ExtractionContext<'_>,
     retry_prune: Option<&prune::Registry>,
+    local_images: Option<&FxHashMap<String, String>>,
 ) -> (DefuddleResult, pipeline::Diagnostics) {
     let mut config = GenericPipelineConfig {
         source_html: context.source_html,
@@ -439,6 +464,7 @@ fn parse_internal(
         meta_tags: context.meta_tags,
         schema_org_data: context.schema_org_data,
         page_url: context.page_url,
+        local_images,
         remove_exact: context
             .defuddle_options
             .remove_exact_selectors
@@ -595,16 +621,19 @@ fn parse_internal_once(
 
         // Resolve relative URLs before standardization
         diagnostics.measure("resolve urls", || {
-            standardize::resolve_urls(&mut doc, content, config.page_url)
+            standardize::resolve_urls(&mut doc, content, config.page_url, config.local_images.is_some())
         });
 
         if config.do_standardize {
             diagnostics.measure("standardize", || {
-                standardize::standardize_content(&mut doc, content, &config.metadata.title);
-                standardize::resolve_urls(&mut doc, content, config.page_url);
+                standardize::standardize_content(&mut doc, content, &config.metadata.title, config.local_images);
+                standardize::resolve_urls(&mut doc, content, config.page_url, config.local_images.is_some());
             });
         }
 
+        if let Some(images) = config.local_images {
+            standardize::localize_images(&mut doc, content, images);
+        }
         if config.remove_iframes {
             diagnostics.measure("iframe removal", || sanitize::remove_iframes(&mut doc));
         }
@@ -642,7 +671,7 @@ fn parse_internal_once(
                 {
                     let schema_words = text.split_whitespace().count();
                     if (schema_words as f64) > (word_count as f64) * 1.5 {
-                        let safe_text = sanitize::sanitize_html_fragment(text);
+                        let safe_text = sanitize::sanitize_html_fragment(text, config.local_images);
                         best_md = Some(markdown::html_to_markdown(&safe_text));
                         break;
                     }

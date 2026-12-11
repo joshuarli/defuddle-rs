@@ -11,7 +11,7 @@ mod whitespace;
 
 // Re-exports for external callers
 pub(crate) use callouts::convert_alert_elements;
-pub(crate) use images::remove_small_images;
+pub(crate) use images::{localize_images, remove_small_images};
 pub(crate) use urls::resolve_urls;
 
 use elements::{
@@ -29,7 +29,12 @@ use images::{
 use tables::{normalize_data_tables, unwrap_layout_tables};
 use whitespace::{move_inline_whitespace, remove_html_comments, standardize_spaces};
 
-pub(crate) fn standardize_content(doc: &mut Document, content_id: NodeId, metadata_title: &str) {
+pub(crate) fn standardize_content(
+    doc: &mut Document,
+    content_id: NodeId,
+    metadata_title: &str,
+    local_images: Option<&rustc_hash::FxHashMap<String, String>>,
+) {
     // Step order matches TypeScript standardizeContent()
     standardize_drop_caps(doc, content_id);
     standardize_spaces(doc, content_id);
@@ -50,7 +55,7 @@ pub(crate) fn standardize_content(doc: &mut Document, content_id: NodeId, metada
     remove_permalink_anchors(doc, content_id);
     crate::footnotes::standardize_footnotes(doc, content_id);
     recover_noscript_images(doc, content_id);
-    recover_lazy_images(doc, content_id);
+    recover_lazy_images(doc, content_id, local_images);
     strip_unwanted_attributes(doc, content_id);
     unwrap_bare_spans(doc, content_id);
     unwrap_special_links(doc, content_id);

@@ -18,7 +18,10 @@ pub(crate) fn is_dangerous_url_with_inline_image(url: &str, allow_inline_image: 
 
 /// Sanitize a raw HTML fragment that did not come from the parsed page DOM
 /// (e.g. schema.org text used as a content fallback), returning safe inner HTML.
-pub(crate) fn sanitize_html_fragment(html: &str) -> String {
+pub(crate) fn sanitize_html_fragment(
+    html: &str,
+    local_images: Option<&rustc_hash::FxHashMap<String, String>>,
+) -> String {
     if html.is_empty() {
         return String::new();
     }
@@ -29,6 +32,9 @@ pub(crate) fn sanitize_html_fragment(html: &str) -> String {
         .into_iter()
         .next()
         .unwrap_or_else(|| doc.root());
+    if let Some(images) = local_images {
+        crate::standardize::localize_images(&mut doc, body, images);
+    }
     doc.inner_html(body)
 }
 
