@@ -252,6 +252,16 @@ fn read_cli_input(
         return read_single_file_cli_archive(&bytes);
     }
     if is_onefile_archive(&bytes) {
+        if let Some((_, output)) = sidecar_paths {
+            if output.is_symlink() {
+                return Err("Onefile output cannot be a symbolic link".to_string());
+            }
+            if let Some(source) = input_source.as_deref().filter(|path| !path.is_empty() && *path != "-")
+                && sidecar::same_destination(Path::new(source), output)
+            {
+                return Err("Cannot replace the Onefile input archive with its output".to_string());
+            }
+        }
         return read_onefile_archive(&bytes, sidecar_paths);
     }
 
@@ -405,10 +415,17 @@ fn read_archive_entry(
     wayfinder: rawzip::ZipArchiveEntryWayfinder,
     method: rawzip::CompressionMethod,
 ) -> Result<Vec<u8>, String> {
-    if wayfinder.uncompressed_size_hint() > MAX_ARCHIVE_ENTRY_BYTES {
-        return Err(format!(
-            "archive entry exceeds {MAX_ARCHIVE_ENTRY_BYTES} byte limit"
-        ));
+    read_archive_entry_with_limit(archive, wayfinder, method, MAX_ARCHIVE_ENTRY_BYTES)
+}
+
+fn read_archive_entry_with_limit(
+    archive: &rawzip::ZipSliceArchive<&[u8]>,
+    wayfinder: rawzip::ZipArchiveEntryWayfinder,
+    method: rawzip::CompressionMethod,
+    limit: u64,
+) -> Result<Vec<u8>, String> {
+    if wayfinder.uncompressed_size_hint() > limit {
+        return Err(format!("archive entry exceeds {limit} byte limit"));
     }
     let entry = archive
         .get_entry(wayfinder)
@@ -421,16 +438,17 @@ fn read_archive_entry(
     } else {
         return Err(format!("unsupported compression method: {method:?}"));
     };
-    let reader = entry.verifying_reader(decoder);
+    read_with_limit(entry.verifying_reader(decoder), limit)
+}
+
+fn read_with_limit(reader: impl Read, limit: u64) -> Result<Vec<u8>, String> {
     let mut contents = Vec::new();
     reader
-        .take(MAX_ARCHIVE_ENTRY_BYTES + 1)
+        .take(limit + 1)
         .read_to_end(&mut contents)
         .map_err(|error| error.to_string())?;
-    if contents.len() as u64 > MAX_ARCHIVE_ENTRY_BYTES {
-        return Err(format!(
-            "archive entry exceeds {MAX_ARCHIVE_ENTRY_BYTES} byte limit"
-        ));
+    if contents.len() as u64 > limit {
+        return Err(format!("archive entry exceeds {limit} byte limit"));
     }
     Ok(contents)
 }
@@ -458,7 +476,16 @@ fn print_help() {
 
 #[cfg(test)]
 mod tests {
-    use super::OPTIONS;
+    use super::{OPTIONS, read_with_limit};
+    use std::io::Cursor;
+
+    #[test]
+    fn bounded_read_stops_after_one_extra_byte() {
+        let mut source = Cursor::new(b"abcdefghij");
+        assert!(read_with_limit(&mut source, 4).is_err());
+        assert_eq!(source.position(), 5);
+        assert_eq!(read_with_limit(b"abcd".as_slice(), 4).unwrap(), b"abcd");
+    }
 
     #[test]
     fn option_names_are_unique() {

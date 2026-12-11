@@ -1316,3 +1316,23 @@ fn loose_task_list_items_keep_checkboxes() {
     assert!(md.contains("- [x] Update the changelog."), "{md}");
     assert!(md.contains("- [ ] Run the test suite."), "{md}");
 }
+
+#[test]
+fn local_image_policy_applies_to_schema_markdown_fallback() {
+    let html = r#"<html><head><title>Notes</title>
+        <script type="application/ld+json">
+        {"@type":"Article","text":"Archived schema body with several sentences about an ordinary illustration. Here is the stored photograph. <img src='resources/0.png'> The other photograph is absent. <img src='https://archive.example.test/missing.png'>"}
+        </script></head><body><article><p>Brief note.</p></article></body></html>"#;
+    let images = [("resources/0.png".to_string(), "images/image-1.png".to_string())]
+        .into_iter().collect();
+    let result = defuddle::parse_html_with_local_images(
+        html,
+        defuddle::DefuddleOptions { separate_markdown: true, ..Default::default() },
+        &images,
+    )
+    .expect("parse archive content");
+    let markdown = result.content_markdown.expect("Markdown fallback");
+    assert!(markdown.contains("Archived schema body"), "{markdown}");
+    assert!(markdown.contains("![](images/image-1.png)"), "{markdown}");
+    assert!(!markdown.contains("missing.png"), "{markdown}");
+}

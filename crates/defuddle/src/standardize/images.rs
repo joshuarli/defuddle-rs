@@ -1,6 +1,10 @@
 use crate::dom::{Document, NodeId};
 use rustc_hash::{FxHashMap, FxHashSet};
 
+const LAZY_SOURCES: &[&str] = &["data-src", "data-original", "data-lazy-src", "data-original-src"];
+const LAZY_SETS: &[&str] = &["data-srcset", "data-lazy-srcset"];
+const LAZY_LOADER: &str = "data-image-loader";
+
 pub(crate) fn localize_images(
     doc: &mut Document,
     content_id: NodeId,
@@ -23,10 +27,16 @@ pub(crate) fn localize_images(
                 let picture = doc.closest(id, "picture")?;
                 doc.query_selector_all_in_subtree(picture, "source").into_iter()
                     .find_map(|source| doc.get_attr(source, "srcset").and_then(from_srcset))
+            })
+            .or_else(|| LAZY_SETS.iter().find_map(|attr| doc.get_attr(id, attr).and_then(from_srcset)))
+            .or_else(|| {
+                LAZY_SOURCES.iter().chain([&LAZY_LOADER]).find_map(|attr| {
+                    doc.get_attr(id, attr).and_then(|src| paths.get(src.trim()))
+                })
             });
         if let Some(path) = local {
             doc.set_attr(id, "src", path);
-            doc.remove_attr(id, "srcset");
+            clear_image_alternates(doc, id);
         } else {
             doc.remove(id);
         }
@@ -34,7 +44,20 @@ pub(crate) fn localize_images(
     for id in doc.query_selector_all_in_subtree(content_id, "picture source") {
         doc.remove(id);
     }
+    for id in doc.query_selector_all_in_subtree(content_id, "picture") {
+        clear_image_alternates(doc, id);
+        doc.remove_attr(id, "src");
+    }
 }
+
+fn clear_image_alternates(doc: &mut Document, id: NodeId) {
+    for attr in LAZY_SOURCES.iter().chain(LAZY_SETS).copied()
+        .chain([LAZY_LOADER, "srcset", "lowsrc", "dynsrc", "background", "style"])
+    {
+        doc.remove_attr(id, attr);
+    }
+}
+
 pub(crate) fn recover_noscript_images(doc: &mut Document, content_id: NodeId) {
     let noscripts = doc.query_selector_all_in_subtree(content_id, "noscript");
     for ns_id in noscripts {
@@ -124,26 +147,34 @@ pub(crate) fn replace_if_placeholder(
     doc.remove_attr(img_id, "data-nimg");
 }
 
-pub(crate) fn recover_lazy_images(doc: &mut Document, content_id: NodeId) {
+pub(crate) fn recover_lazy_images(
+    doc: &mut Document,
+    content_id: NodeId,
+    local_images: Option<&FxHashMap<String, String>>,
+) {
     let imgs = doc.query_selector_all_in_subtree(content_id, "img");
     for id in imgs {
-        for attr in ["data-src", "data-original", "data-lazy-src", "data-original-src"] {
+        for attr in LAZY_SOURCES {
             if let Some(source) = doc.get_attr(id, attr).map(str::trim).map(str::to_owned)
                 && !source.is_empty()
                 && !crate::sanitize::is_dangerous_url(&source)
+                && local_images.is_none_or(|paths| paths.contains_key(&source))
             {
                 doc.set_attr(id, "src", &source);
                 break;
             }
         }
 
-        for attr in ["data-srcset", "data-lazy-srcset"] {
+        for attr in LAZY_SETS {
             if let Some(srcset) = doc.get_attr(id, attr).map(str::trim).map(str::to_owned)
                 && !srcset.is_empty()
                 && srcset
                     .split(',')
                     .filter_map(|candidate| candidate.split_whitespace().next())
                     .all(|url| !crate::sanitize::is_dangerous_url(url))
+                && local_images.is_none_or(|paths| srcset.split(',')
+                    .filter_map(|candidate| candidate.split_whitespace().next())
+                    .any(|url| paths.contains_key(url)))
             {
                 doc.set_attr(id, "srcset", &srcset);
             }
@@ -152,23 +183,16 @@ pub(crate) fn recover_lazy_images(doc: &mut Document, content_id: NodeId) {
         let src = doc.get_attr(id, "src").unwrap_or("").to_string();
         if (src.is_empty() || src.starts_with("data:image/"))
             && let Some(loader) = doc
-                .get_attr(id, "data-image-loader")
+                .get_attr(id, LAZY_LOADER)
                 .map(str::trim)
                 .map(str::to_owned)
             && !loader.is_empty()
             && !crate::sanitize::is_dangerous_url(&loader)
+            && local_images.is_none_or(|paths| paths.contains_key(&loader))
         {
             doc.set_attr(id, "src", &loader);
         }
-        for attr in [
-            "data-src",
-            "data-original",
-            "data-lazy-src",
-            "data-original-src",
-            "data-srcset",
-            "data-lazy-srcset",
-            "data-image-loader",
-        ] {
+        for attr in LAZY_SOURCES.iter().chain(LAZY_SETS).chain([&LAZY_LOADER]) {
             doc.remove_attr(id, attr);
         }
 

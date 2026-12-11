@@ -1,9 +1,11 @@
 use std::env;
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
+
+const MAX_ONEFILE_IMAGE_BYTES: u64 = 128 * 1024 * 1024;
 
 const BASE64_ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
@@ -140,16 +142,16 @@ fn rewrite_img_tags(html: &str) -> String {
     result
 }
 
-enum DataUriPayload {
-    Base64(String),
+enum DataUriPayload<'a> {
+    Base64(&'a str),
     Bytes(Vec<u8>),
 }
 
-struct DataUri {
+struct DataUri<'a> {
     start: usize,
     end: usize,
     mime: String,
-    payload: DataUriPayload,
+    payload: DataUriPayload<'a>,
 }
 
 fn percent_decode(payload: &str) -> Vec<u8> {
@@ -204,18 +206,14 @@ fn find_svg_payload(html: &str, start: usize) -> Option<(usize, Vec<u8>)> {
     Some((start + end, decoded))
 }
 
-fn find_data_uris(html: &str) -> Vec<DataUri> {
+fn find_data_uris(html: &str) -> impl Iterator<Item = DataUri<'_>> {
     let bytes = html.as_bytes();
     let marker = b"data:image/";
-    let mut found = Vec::new();
     let mut search = 0;
-    while search + marker.len() <= bytes.len() {
-        let Some(offset) = bytes[search..]
+    std::iter::from_fn(move || loop {
+        let offset = bytes.get(search..)?
             .windows(marker.len())
-            .position(|window| window.eq_ignore_ascii_case(marker))
-        else {
-            break;
-        };
+            .position(|window| window.eq_ignore_ascii_case(marker))?;
         let start = search + offset;
         let mime_start = start + marker.len();
         let window_end = bytes.len().min(mime_start + 128);
@@ -248,76 +246,81 @@ fn find_data_uris(html: &str) -> Vec<DataUri> {
             {
                 payload_end += 1;
             }
-            found.push(DataUri {
+            search = payload_end.max(start + 1);
+            return Some(DataUri {
                 start,
                 end: payload_end,
                 mime: mime.to_string(),
-                payload: DataUriPayload::Base64(html[payload_start..payload_end].to_string()),
+                payload: DataUriPayload::Base64(&html[payload_start..payload_end]),
             });
-            search = payload_end.max(start + 1);
-            continue;
         }
         if mime.to_ascii_lowercase().ends_with("svg+xml")
             && let Some((end, payload)) = find_svg_payload(html, payload_start)
         {
-            found.push(DataUri {
+            search = end.max(start + 1);
+            return Some(DataUri {
                 start,
                 end,
                 mime: mime.to_string(),
                 payload: DataUriPayload::Bytes(payload),
             });
-            search = end.max(start + 1);
-            continue;
         }
         search = mime_start;
-    }
-    found
+    })
 }
 
 struct SidecarFiles<'a> {
     directory: &'a Path,
-    output_parent: &'a Path,
+    output: &'a Path,
     seen: FxHashMap<Vec<u8>, String>,
-    verify_existing: bool,
+    remaining: Option<u64>,
 }
 
 impl<'a> SidecarFiles<'a> {
-    fn new(directory: &'a Path, output: &'a Path, verify_existing: bool) -> Result<Self, String> {
+    fn new(directory: &'a Path, output: &'a Path, remaining: Option<u64>) -> Result<Self, String> {
         fs::create_dir_all(directory).map_err(|error| format!("Cannot create image directory: {error}"))?;
         Ok(Self {
             directory,
-            output_parent: output.parent().unwrap_or_else(|| Path::new(".")),
+            output,
             seen: FxHashMap::default(),
-            verify_existing,
+            remaining,
         })
     }
 
     fn save(&mut self, bytes: Vec<u8>, extension: &str) -> Result<String, String> {
+        if let Some(remaining) = &mut self.remaining {
+            *remaining = remaining.checked_sub(bytes.len() as u64)
+                .ok_or_else(|| format!("Onefile images exceed {MAX_ONEFILE_IMAGE_BYTES} bytes"))?;
+        }
         if let Some(path) = self.seen.get(&bytes) {
             return Ok(path.clone());
         }
         let name = format!("image-{}.{extension}", self.seen.len() + 1);
         let destination = self.directory.join(name);
-        if self.verify_existing || !destination.exists() {
+        let verify_existing = self.remaining.is_some();
+        if verify_existing && same_destination(&destination, self.output) {
+            return Err("Onefile output overlaps an image sidecar".to_string());
+        }
+        if verify_existing || !destination.exists() {
             match OpenOptions::new().write(true).create_new(true).open(&destination) {
                 Ok(mut file) => file.write_all(&bytes)
                     .map_err(|error| format!("Cannot write sidecar image: {error}"))?,
-                Err(error) if self.verify_existing && error.kind() == std::io::ErrorKind::AlreadyExists => {
-                    let matches = fs::symlink_metadata(&destination).is_ok_and(|info| {
-                        info.is_file() && info.len() == bytes.len() as u64
-                            && fs::read(&destination).is_ok_and(|existing| existing == bytes)
-                    });
-                    if !matches {
+                Err(error) if verify_existing && error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    if !matches_existing(&destination, &bytes) {
                         return Err(format!("Sidecar image already exists with different contents: {}", destination.display()));
                     }
                 }
                 Err(error) => return Err(format!("Cannot create sidecar image: {error}")),
             }
         }
-        let relative = relative_path(&destination, self.output_parent)
-            .to_string_lossy()
-            .replace('\\', "/");
-        let relative = if self.verify_existing { encode_local_url(&relative) } else { relative };
+        let relative = relative_path(&destination, parent_or_current(self.output));
+        let relative = relative.to_string_lossy();
+        let relative = if verify_existing && !cfg!(windows) {
+            encode_local_url(&relative)
+        } else {
+            let portable = relative.replace('\\', "/");
+            if verify_existing { encode_local_url(&portable) } else { portable }
+        };
         self.seen.insert(bytes, relative.clone());
         Ok(relative)
     }
@@ -326,12 +329,22 @@ impl<'a> SidecarFiles<'a> {
         let mut output = String::with_capacity(html.len());
         let mut cursor = 0;
         for uri in find_data_uris(html) {
-            let bytes = match &uri.payload {
-                DataUriPayload::Base64(payload) => match decode_base64(payload) {
-                    Ok(decoded) => decoded,
-                    Err(_) => continue,
-                },
-                DataUriPayload::Bytes(payload) => payload.clone(),
+            let bytes = match uri.payload {
+                DataUriPayload::Base64(payload) => {
+                    if let Some(remaining) = self.remaining {
+                        let digits = payload.trim_end_matches('=').len();
+                        let size = (digits / 4 * 3 + digits % 4 * 6 / 8) as u64;
+                        let limit = remaining.min(super::MAX_ARCHIVE_ENTRY_BYTES);
+                        if size > limit {
+                            return Err(format!("Onefile inline image exceeds {limit} byte limit"));
+                        }
+                    }
+                    match decode_base64(payload) {
+                        Ok(decoded) => decoded,
+                        Err(_) => continue,
+                    }
+                }
+                DataUriPayload::Bytes(payload) => payload,
             };
             if bytes.is_empty() {
                 continue;
@@ -342,8 +355,42 @@ impl<'a> SidecarFiles<'a> {
             cursor = uri.end;
         }
         output.push_str(&html[cursor..]);
-        Ok(rewrite_img_tags(&output))
+        Ok(output)
     }
+}
+
+fn parent_or_current(path: &Path) -> &Path {
+    path.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."))
+}
+
+pub(crate) fn same_destination(left: &Path, right: &Path) -> bool {
+    let canonical = |path: &Path| {
+        fs::canonicalize(path).ok().or_else(|| {
+            Some(fs::canonicalize(parent_or_current(path)).ok()?.join(path.file_name()?))
+        })
+    };
+    if let (Some(left), Some(right)) = (canonical(left), canonical(right))
+        && left == right
+    {
+        return true;
+    }
+    #[cfg(unix)]
+    if let (Ok(left), Ok(right)) = (fs::metadata(left), fs::metadata(right)) {
+        use std::os::unix::fs::MetadataExt;
+        return left.dev() == right.dev() && left.ino() == right.ino();
+    }
+    false
+}
+
+fn matches_existing(path: &Path, bytes: &[u8]) -> bool {
+    let Ok(info) = fs::symlink_metadata(path) else { return false };
+    if !info.is_file() || info.len() != bytes.len() as u64 {
+        return false;
+    }
+    let mut existing = Vec::new();
+    fs::File::open(path)
+        .and_then(|file| file.take(bytes.len() as u64 + 1).read_to_end(&mut existing))
+        .is_ok() && existing == bytes
 }
 
 fn encode_local_url(path: &str) -> String {
@@ -364,7 +411,8 @@ pub(crate) fn prepare_sidecars(
     images_dir: &Path,
     output_path: &Path,
 ) -> Result<String, String> {
-    SidecarFiles::new(images_dir, output_path, false)?.inline(html)
+    SidecarFiles::new(images_dir, output_path, None)?.inline(html)
+        .map(|html| rewrite_img_tags(&html))
 }
 
 pub(crate) fn prepare_onefile_sidecars(
@@ -374,8 +422,7 @@ pub(crate) fn prepare_onefile_sidecars(
     images_dir: &Path,
     output_path: &Path,
 ) -> Result<(String, FxHashMap<String, String>), String> {
-    const MAX_IMAGE_BYTES: u64 = 128 * 1024 * 1024;
-    let mut files = SidecarFiles::new(images_dir, output_path, true)?;
+    let mut files = SidecarFiles::new(images_dir, output_path, Some(MAX_ONEFILE_IMAGE_BYTES))?;
     let html = files.inline(html)?;
     let mut paths: FxHashMap<_, _> = files.seen.values().map(|path| (path.clone(), path.clone())).collect();
     let declared: FxHashMap<_, _> = metadata.get("entries").and_then(|value| value.as_seq())
@@ -402,23 +449,44 @@ pub(crate) fn prepare_onefile_sidecars(
             Some((name.as_bytes(), (name, extension)))
         })
         .collect();
-    let mut remaining = MAX_IMAGE_BYTES;
+    let mut seen = FxHashSet::default();
     let mut entries = archive.entries();
     while let Some(entry) = entries.next_entry().map_err(|error| format!("Cannot read Onefile archive: {error}"))? {
         let Some(&(name, extension)) = declared.get(entry.file_path().as_ref()) else { continue };
-        if paths.contains_key(name) {
+        if !seen.insert(name) {
             return Err(format!("Duplicate Onefile image entry: {name}"));
         }
-        if entry.wayfinder().uncompressed_size_hint() > remaining {
-            return Err(format!("Onefile images exceed {MAX_IMAGE_BYTES} bytes"));
-        }
-        let bytes = super::read_archive_entry(archive, entry.wayfinder(), entry.compression_method())
+        let limit = files.remaining.unwrap_or_default().min(super::MAX_ARCHIVE_ENTRY_BYTES);
+        let bytes = super::read_archive_entry_with_limit(archive, entry.wayfinder(), entry.compression_method(), limit)
             .map_err(|error| format!("Cannot read Onefile image {name}: {error}"))?;
-        remaining = remaining.checked_sub(bytes.len() as u64)
-            .ok_or_else(|| format!("Onefile images exceed {MAX_IMAGE_BYTES} bytes"))?;
         if !bytes.is_empty() {
             paths.insert(name.to_string(), files.save(bytes, extension)?);
         }
     }
     Ok((html, paths))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SidecarFiles;
+    use std::{env, fs, process};
+
+    #[test]
+    fn onefile_counts_repeated_image_bytes_against_the_shared_budget() {
+        let fixture = include_bytes!("../tests/fixtures/onefile-images.u.zip.html");
+        let archive = rawzip::ZipArchive::from_slice(fixture.as_slice()).unwrap();
+        let entry = archive.entries().next_entry().unwrap().unwrap();
+        let image = archive.get_entry(entry.wayfinder()).unwrap();
+        let bytes = image.data();
+        let root = env::temp_dir().join(format!("defuddle-onefile-budget-{}", process::id()));
+        fs::create_dir(&root).unwrap();
+        let output = root.join("article.md");
+        let mut files = SidecarFiles::new(&root, &output, Some((bytes.len() * 2) as u64)).unwrap();
+        let first = files.save(bytes.to_vec(), "png").unwrap();
+        assert_eq!(files.save(bytes.to_vec(), "png").unwrap(), first);
+        assert_eq!(files.remaining, Some(0));
+        assert!(files.save(bytes.to_vec(), "png").is_err());
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+        fs::remove_dir_all(root).unwrap();
+    }
 }

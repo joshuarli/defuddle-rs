@@ -88,18 +88,29 @@ fn cli_localizes_onefile_archive_images() {
     fs::create_dir(&root).expect("create scratch directory");
     let output = root.join("article.md");
     let images = root.join("saved images");
-    let run = || {
-        bin().arg("--markdown").arg("--output").arg(&output)
-            .arg("--images-out").arg(&images).arg(&fixture)
+    let run = |source: &std::path::Path, output: &std::path::Path, markdown: bool| {
+        let mut command = bin();
+        if markdown {
+            command.arg("--markdown");
+        }
+        command.arg("--output").arg(output).arg("--images-out").arg(&images).arg(source)
             .output().expect("run CLI")
     };
 
-    let result = run();
+    let result = run(&fixture, &output, true);
     assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
     let markdown = fs::read_to_string(&output).expect("read Markdown");
     assert_eq!(markdown.matches("![](saved%20images/image-1.png)").count(), 2, "{markdown}");
     assert!(!markdown.contains("onefile-missing"), "{markdown}");
     assert!(!markdown.contains("https://"), "{markdown}");
+    let html_path = root.join("article.html");
+    let result = run(&fixture, &html_path, false);
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    let html = fs::read_to_string(&html_path).expect("read HTML");
+    assert_eq!(html.matches(r#"src="saved%20images/image-1.png""#).count(), 2, "{html}");
+    for omitted in ["https://", "onefile-missing", "srcset=", "data-src", "data-lazy", "<source"] {
+        assert!(!html.contains(omitted), "{html}");
+    }
     assert_eq!(fs::read_dir(&images).expect("read images").count(), 1);
     let file = images.join("image-1.png");
     let localized = fs::read(&file).expect("read exact image bytes");
@@ -110,11 +121,23 @@ fn cli_localizes_onefile_archive_images() {
         assert_eq!(archive.get_entry(entry.wayfinder()).expect("read image").data(), localized);
     }
     assert_eq!(fs::read(&fixture).expect("read fixture again"), original);
-    assert!(run().status.success());
+    assert!(run(&fixture, &output, true).status.success());
     assert_eq!(fs::read_to_string(&output).expect("read replayed output"), markdown);
 
+    let result = run(&fixture, &file, true);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("output overlaps an image sidecar"));
+    assert_eq!(fs::read(&file).expect("read preserved sidecar"), localized);
+
+    let source = root.join("copy.u.zip.html");
+    fs::write(&source, &original).expect("copy the source to scratch");
+    let result = run(&source, &source, false);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("Cannot replace the Onefile input archive"));
+    assert_eq!(fs::read(&source).expect("read preserved archive"), original);
+
     fs::write(&file, b"existing caller file").expect("place existing file");
-    let result = run();
+    let result = run(&fixture, &output, true);
     assert!(!result.status.success());
     assert!(String::from_utf8_lossy(&result.stderr).contains("Sidecar image already exists"));
     assert_eq!(fs::read(&file).expect("read preserved file"), b"existing caller file");

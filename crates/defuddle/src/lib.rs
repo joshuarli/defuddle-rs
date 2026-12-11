@@ -626,7 +626,7 @@ fn parse_internal_once(
 
         if config.do_standardize {
             diagnostics.measure("standardize", || {
-                standardize::standardize_content(&mut doc, content, &config.metadata.title);
+                standardize::standardize_content(&mut doc, content, &config.metadata.title, config.local_images);
                 standardize::resolve_urls(&mut doc, content, config.page_url, config.local_images.is_some());
             });
         }
@@ -671,7 +671,7 @@ fn parse_internal_once(
                 {
                     let schema_words = text.split_whitespace().count();
                     if (schema_words as f64) > (word_count as f64) * 1.5 {
-                        let safe_text = sanitize::sanitize_html_fragment(text);
+                        let safe_text = sanitize::sanitize_html_fragment(text, config.local_images);
                         best_md = Some(markdown::html_to_markdown(&safe_text));
                         break;
                     }

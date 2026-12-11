@@ -20,11 +20,13 @@ const archive = buildPolyglot({
   pageHtml: `<!doctype html><html lang="en"><head><title>Offline archive field notes</title></head>
   <body><article><h1>Offline archive field notes</h1>
   <p>This deliberately small article checks that archived artwork is available offline. Each figure uses the relative resource references written by Onefile after capture. The two archive entries retain the exact same original PNG bytes even though the capture referenced two different source URLs.</p>
-  <p><img src="${resources[0].name}" alt="First capture"></p>
+  <p><img src="${resources[0].name}" data-src="https://archive.example.test/images/stale-lazy.png"
+      data-srcset="https://archive.example.test/images/stale-lazy.png 2x" alt="First capture"></p>
   <p>Separate captions and paragraphs keep the variants in the extracted content. The second figure also appears as the higher density source in the saved markup.</p>
-  <p><img src="${resources[1].name}" srcset="${resources[0].name} 1x, ${resources[1].name} 2x" alt="Variant capture"></p>
+  <p><picture><source srcset="https://archive.example.test/images/uncaptured.png 1200w, ${resources[1].name} 600w">
+      <img src="${missingResourceToken}" alt="Variant capture"></picture></p>
   <p>The final figure is intentionally missing and should never point to a remote request when this Markdown is displayed.</p>
-  <p><img src="${missingResourceToken}" alt="Missing photograph"></p>
+  <p><img src="${missingResourceToken}" data-lazy-src="https://archive.example.test/images/missing.png" alt="Missing photograph"></p>
   </article></body></html>`,
   loaderSource: '',
   sourceUrl,
