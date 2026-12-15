@@ -4,27 +4,27 @@ Next: 16
 ### DEFR-13 · P2 · Finish the upstream 0.19.7–0.19.13 resync
 
 - **Area:** extraction, markdown, site adapters
-- **Where:** `.agents/skills/upstream-resync/references/resync-context.md` source baseline `3e8bde9`; upstream HEAD `aabdc31`
-- **Problem:** The current 69-commit source range is only partially ported. Already landed: standardization/metadata (`ded9694`), selectors/partial matching (`281afaf`), code-token cleanup (`d4245da`), site adapters (`5cb9900`), loose task lists (`1cc4ac0`). Still unported: table caption/cell breaks and prices-as-math, nested list indentation, blank lines between list-item blocks, code-fence-safe cleanup, figure galleries/multiple images/links and emphasis in captions, gallery/dedup image selection, LaTeXML and mixed-style footnote numbering, X redesign, C2 Wiki, browser/fetch/async parse changes (out of core scope).
-- **Recommendation:** Keep the recorded source baseline at `3e8bde9` until the range is complete so the remaining behaviors are not silently considered resynced. Skip browser-only, fetch-dependent, and async behavior per the resync context. Port one coherent cluster at a time with a focused test; vendor fixtures only after classifying each mismatch.
+- **Where:** `.agents/skills/upstream-resync/references/resync-context.md` records source baseline `3e8bde9`. The tracked range ends at upstream `aabdc31`.
+- **Problem:** The 69-commit source range is partially ported. Landed work covers standardization and metadata (`ded9694`), selectors and partial matching (`281afaf`), code-token cleanup (`d4245da`), site adapters (`5cb9900`), and loose task lists (`1cc4ac0`). Remaining parity work covers table captions and cell breaks, prices treated as math, nested list indentation, blank lines between list-item blocks, figures with galleries or multiple images, links and emphasis in captions, gallery image selection and deduplication, LaTeXML and mixed-style footnote numbering, the X redesign, and C2 Wiki. Rust already guards fenced blocks during Markdown postprocessing. Parity with the specific upstream cleanup still needs review against `crates/defuddle/src/markdown.rs`.
+- **Recommendation:** Keep the source baseline at `3e8bde9` until each change is covered by existing behavior, a landed port, or an explicit scope exclusion. Record browser-only, fetch-dependent, and async changes as unsupported per the resync context. Port one coherent cluster at a time with a focused test and classify fixture mismatches before vendoring updates.
 - **Fix with:** upstream-resync
 - **Effort:** L
 
-### DEFR-14 · P2 · --images-out sidecar names collide across runs into one directory
+### DEFR-14 · P2 · Inline image sidecars can silently reuse the wrong bytes
 
 - **Area:** CLI
-- **Where:** crates/defuddle-cli/src/sidecar.rs (prepare_sidecars)
-- **Problem:** Sidecars are named `image-<index>.<ext>` with the index restarting at 1 for every invocation. When a shared output directory already contains `image-1.png` from an earlier run and the new payload differs, the existing file is kept and the page references the wrong bytes without any error. Converting many saved pages into one corpus is a documented use of the flag, so the collision is reachable.
-- **Recommendation:** Name sidecars from a content digest so identical bytes deduplicate and different bytes cannot collide, or verify existing contents and advance the index on mismatch.
+- **Where:** `crates/defuddle-cli/src/sidecar.rs` (`prepare_sidecars`, `SidecarFiles::save`)
+- **Problem:** `--images-out` numbers inline sidecars from 1 on each run. The fallback used for plain HTML reuses an existing `image-1.png` without checking its bytes, so a second page written to the same directory can silently reference the first page's image. Onefile archive extraction checks existing bytes and returns an error on a mismatch.
+- **Recommendation:** Use content-derived names and verify existing bytes before reuse, or keep numbered names and advance the index when the existing bytes differ.
 - **Fix with:** none
 - **Effort:** S
 
-### DEFR-15 · P2 · --images-out sidecar paths become absolute URLs when --url is set
+### DEFR-15 · P2 · Inline image sidecar paths become remote URLs when --url is set
 
 - **Area:** CLI
-- **Where:** crates/defuddle-cli/src/main.rs (prepare_sidecars call); crates/defuddle/src/standardize/urls.rs
-- **Problem:** `prepare_sidecars` rewrites inline images to output-relative paths, then extraction resolves every relative `src` against the page URL, so `--markdown --output out.md --images-out img --url https://example.com/post` writes `![](https://example.com/img/image-1.png)`. The archive references remote URLs that were never uploaded, and the local sidecar is unusable. Using a URL is required for adapter selection, so callers cannot avoid the combination.
-- **Recommendation:** Keep sidecar references relative: mark inserted references so URL resolution skips them, or have the CLI map the resolved form back to the relative path before writing.
+- **Where:** `crates/defuddle-cli/src/main.rs` (`run`, `read_onefile_archive`) and `crates/defuddle/src/standardize/urls.rs` (`resolve_urls`)
+- **Problem:** With plain HTML, `prepare_sidecars` substitutes output-relative paths and the CLI passes the rewritten input to `parse_html`. For a retained inline image, `--markdown --output out.md --images-out img --url https://example.com/post` can then emit `![](https://example.com/img/image-1.png)` even though the bytes were written locally. Onefile archives use `parse_html_with_local_images` with the localized path map and preserve local references.
+- **Recommendation:** Preserve the CLI-created inline sidecar paths through extraction while keeping normal URL resolution for other references. Check the existing Onefile path handling before adding a separate mechanism.
 - **Fix with:** none
 - **Effort:** S
 
@@ -49,8 +49,8 @@ Next: 16
 ### DEFR-12 · P3 · Strengthen corpus comparison and attribution evidence
 
 - **Area:** benchmarks
-- **Where:** crates/defuddle/benches/fixture_bench.rs; docs/performance.md
-- **Problem:** The corpus consumes output lengths but does not assert expected outputs; comparisons and readiness are manual, with no automated regression verdict. Allocator counters omit RSS and process-tree memory, and phase timings do not attribute allocation, CPU samples or I/O. No regression is demonstrated.
-- **Recommendation:** Tie correctness to the fixture oracle, capture reproducible interleaved comparisons and host validity, and document low-overhead CPU and allocation attribution separately from timing.
+- **Where:** `scripts/bench.py` (`corpus_measurements_complete`), `crates/defuddle/benches/fixture_bench.rs`, `docs/performance.md`
+- **Problem:** The Change driver requires five completed samples in each output mode. The timed workload consumes output lengths, and fixture parity is a separate check. Readiness checks and interleaved comparisons are manual, with no automated regression verdict. The allocator reports allocation counts and bytes, while RSS and process-tree memory remain unmeasured. Phase timings provide elapsed time by phase. They provide no allocation, CPU sample, or I/O attribution. No regression is demonstrated.
+- **Recommendation:** Run the existing fixture oracle outside timed samples as part of the comparison workflow. Record host readiness and interleaved results, and document separate measurements for process memory and CPU, allocation, and I/O attribution.
 - **Fix with:** bench-pyramid
 - **Effort:** M
