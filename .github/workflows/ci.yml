@@ -31,16 +31,16 @@ jobs:
         with:
           toolchain: nightly-2026-09-15
           components: rust-src, llvm-tools
-      - uses: laputa-systems/buildlib/setup@v0.15.0
+      - uses: laputa-systems/buildlib/setup@v0.16.0
         with:
           tools: kache
           lock: .github/tools.lock.json
       - id: repomod-kache
-        uses: laputa-systems/buildlib/kache-restore@v0.15.0
+        uses: laputa-systems/buildlib/kache-restore@v0.16.0
         with:
           target: native
       - run: make test
-      - uses: laputa-systems/buildlib/kache-save@v0.15.0
+      - uses: laputa-systems/buildlib/kache-save@v0.16.0
         with:
           key: ${{ steps.repomod-kache.outputs.key }}
           cache-hit: ${{ steps.repomod-kache.outputs.cache-hit }}
@@ -54,12 +54,12 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup target add wasm32-unknown-unknown
-      - uses: laputa-systems/buildlib/setup@v0.15.0
+      - uses: laputa-systems/buildlib/setup@v0.16.0
         with:
           tools: kache node
           lock: .github/tools.lock.json
       - id: repomod-kache
-        uses: laputa-systems/buildlib/kache-restore@v0.15.0
+        uses: laputa-systems/buildlib/kache-restore@v0.16.0
         with:
           target: wasm32-unknown-unknown
       - run: cargo install wasm-bindgen-cli --version 0.2.130 --locked
@@ -67,7 +67,7 @@ jobs:
           node --version
           google-chrome --version
           make test-wasm CHROMIUM=google-chrome
-      - uses: laputa-systems/buildlib/kache-save@v0.15.0
+      - uses: laputa-systems/buildlib/kache-save@v0.16.0
         with:
           key: ${{ steps.repomod-kache.outputs.key }}
           cache-hit: ${{ steps.repomod-kache.outputs.cache-hit }}
