@@ -23,7 +23,7 @@ workspace = true
 
 [dev-dependencies]
 rustybench = "=0.5.0"
-walkdir = "2.5.0"
+walkdir = "3.1.1"
 
 [[bench]]
 name = "fixture_bench"
