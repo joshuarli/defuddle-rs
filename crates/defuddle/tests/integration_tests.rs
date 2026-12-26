@@ -1893,6 +1893,9 @@ fn chroma_does_not_discard_authored_gutter_or_wrapper_metadata() {
         (template.replacen(r#"class="lntd""#, r#"class="lntd" id="authored-gutter""#, 1), "authored-gutter"),
         (template.replacen("1\n</span>", "1</span>", 1), "first"),
         (template.replace(r#"<span class="line">"#, "<span>"), "second"),
+        (template.replacen(r#""lnt">2"#, r#""lnt">3"#, 1), "3"),
+        (template.replace("<span class=\"lnt\">2\n</span>", ""), "second"),
+        (template.replace("second\n</span></code></pre></td>", "second\n</span></code></pre><p>Authored sibling</p></td>"), "Authored sibling"),
     ];
     for (html, retained) in cases {
         let result = defuddle::parse_html(&html, defuddle::DefuddleOptions {
