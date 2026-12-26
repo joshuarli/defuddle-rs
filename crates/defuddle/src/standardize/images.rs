@@ -312,41 +312,173 @@ pub(crate) fn remove_empty_video_elements(doc: &mut Document, content_id: NodeId
 
 pub(crate) fn dedup_images(doc: &mut Document, content_id: NodeId) {
     for parent_id in doc.query_selector_all_in_subtree(content_id, "figure,div,p") {
-        let imgs = if doc.tag_name(parent_id).eq_ignore_ascii_case("figure") {
-            doc.query_selector_all_in_subtree(parent_id, "img")
-        } else {
-            doc.children(parent_id)
-                .iter()
-                .copied()
-                .filter(|id| doc.is_element(*id) && doc.tag_name(*id).eq_ignore_ascii_case("img"))
+        let imgs = if doc.tag_name_is(parent_id, "figure") {
+            // A nested figure owns its images; don't merge different panels
+            // merely because their outer gallery has a common caption.
+            doc.query_selector_all_in_subtree(parent_id, "img").into_iter()
+                .filter(|&id| doc.closest(id, "figure") == Some(parent_id))
+                .collect::<Vec<_>>()
+        } else if doc.closest(parent_id, "figure").is_none() {
+            doc.children(parent_id).iter().copied()
+                .filter(|&id| doc.tag_name_is(id, "img"))
                 .collect()
+        } else {
+            continue;
         };
         if imgs.len() < 2 {
             continue;
         }
-        let mut seen: FxHashSet<String> = FxHashSet::default();
-        let mut to_remove: Vec<NodeId> = Vec::new();
-        for &img_id in &imgs {
-            let src = doc.get_attr(img_id, "src").unwrap_or("").to_string();
-            let alt = doc.get_attr(img_id, "alt").unwrap_or("").to_string();
-            let key = if !alt.is_empty() && !is_generic_alt(&alt) {
-                format!("A:{alt}")
-            } else if doc.tag_name(parent_id).eq_ignore_ascii_case("figure") {
-                "FIGURE-GENERIC".to_string()
-            } else {
-                format!("U:{src}")
-            };
-            if seen.contains(&key) {
-                to_remove.push(img_id);
-            } else {
-                seen.insert(key);
+        let mut groups: FxHashMap<_, Vec<NodeId>> = FxHashMap::default();
+        for img_id in imgs {
+            if let Some(src) = image_source(doc, img_id) {
+                groups.entry(image_identity(&src)).or_default().push(img_id);
             }
         }
-        for img_id in to_remove {
-            doc.remove(img_id);
+        for group in groups.into_values() {
+            if group.len() < 2 {
+                continue;
+            }
+            let labels: FxHashSet<_> = group.iter()
+                .map(|&id| image_label(doc, id))
+                .filter(|label| !label.is_empty())
+                .collect();
+            if labels.len() <= 1 {
+                merge_duplicate_images(doc, &group);
+            } else {
+                // Conflicting meaningful descriptions are not interchangeable.
+                // An unlabeled image can't be assigned safely in this case.
+                let mut by_label: FxHashMap<_, Vec<NodeId>> = FxHashMap::default();
+                for id in group {
+                    by_label.entry(image_label(doc, id)).or_default().push(id);
+                }
+                for same_label in by_label.into_values() {
+                    merge_duplicate_images(doc, &same_label);
+                }
+            }
         }
     }
     lightbox_image_dedup(doc, content_id);
+}
+
+fn image_source(doc: &Document, id: NodeId) -> Option<String> {
+    // A srcset-only image can still identify its asset, but don't guess
+    // which is a copy when its fallback src and responsive source disagree.
+    let usable = |src: &str| !src.is_empty() && !src.starts_with("data:");
+    let fallback = doc.get_attr(id, "src").map(str::trim).filter(|src| usable(src));
+    let selected = doc.get_attr(id, "srcset").and_then(get_best_src_url)
+        .filter(|src| usable(src));
+    match (fallback, selected) {
+        (Some(src), Some(candidate)) if image_identity(src) != image_identity(&candidate) => None,
+        (Some(src), _) => Some(src.to_owned()),
+        (None, selected) => selected,
+    }
+}
+
+fn image_label(doc: &Document, id: NodeId) -> String {
+    let alt = doc.get_attr(id, "alt").unwrap_or("").trim();
+    if is_generic_alt(alt) { String::new() } else { alt.to_owned() }
+}
+
+// Preserve the complete origin and directory, case, non-size query values
+// (including a proxy's encoded target), and fragment. Only two explicit
+// filename-size variants may ignore their extensions. A bare basename or
+// identical alt label is not an asset identity.
+fn image_identity(src: &str) -> (String, String, String, bool) {
+    let (base, fragment) = src.split_once('#').unwrap_or((src, ""));
+    let (path, query) = base.split_once('?').unwrap_or((base, ""));
+    let filtered_query = query.split('&').filter(|part| {
+        !part.split_once('=').is_some_and(|(name, value)| {
+            matches!(name, "w" | "h" | "width" | "height" | "dpr")
+                && !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit())
+        })
+    }).collect::<Vec<_>>().join("&");
+    let name = path.rsplit('/').next().unwrap_or("");
+    if let Some((stem, extension)) = name.rsplit_once('.')
+        && matches!(extension.to_ascii_lowercase().as_str(), "jpg" | "jpeg" | "png" | "webp" | "avif")
+    {
+        let mut trimmed = stem;
+        while let Some((prefix, suffix)) = trimmed.rsplit_once(['-', '_', '.', '@']) {
+            if prefix.is_empty() || !is_size_suffix(suffix) { break; }
+            trimmed = prefix;
+        }
+        if trimmed != stem {
+            let prefix = &path[..path.len() - name.len()];
+            return (format!("{prefix}{trimmed}"), filtered_query, fragment.to_owned(), true);
+        }
+    }
+    (path.to_owned(), filtered_query, fragment.to_owned(), false)
+}
+
+fn is_size_suffix(word: &str) -> bool {
+    if matches!(word, "large" | "medium" | "small" | "thumb" | "thumbnail" | "full" | "original" | "scaled") {
+        return true;
+    }
+    let digits = |value: &str| !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit());
+    word.split_once('x').is_some_and(|(w, h)| digits(w) && (h.is_empty() || digits(h)))
+        || word.strip_prefix(['w', 'h']).is_some_and(digits)
+        || word.strip_suffix(['w', 'h']).is_some_and(digits)
+}
+
+fn image_link(doc: &Document, id: NodeId) -> Option<&str> {
+    doc.closest(id, "a").and_then(|link| doc.get_attr(link, "href")).filter(|href| !href.is_empty())
+}
+
+fn image_rank(doc: &Document, id: NodeId) -> (bool, u8, u32, u8) {
+    let tier = if doc.get_attr(id, "srcset").is_some_and(|value| !value.is_empty()) { 2 }
+        else if doc.closest(id, "picture").is_some() { 1 } else { 0 };
+    let src = doc.get_attr(id, "src").unwrap_or("");
+    let width = src.split(['?', '&', '#']).filter_map(|part| {
+        let (name, value) = part.split_once('=')?;
+        matches!(name, "w" | "width").then(|| value.parse::<u32>().ok()).flatten()
+    }).max().unwrap_or(0);
+    let name = src.split(['?', '#']).next().unwrap_or("").rsplit('/').next().unwrap_or("");
+    let size = name.split(['-', '_', '.']).map(|word| match word {
+        "full" | "original" => 4, "large" => 3, "medium" | "scaled" => 2,
+        "small" | "thumb" | "thumbnail" => 1, _ => 0,
+    }).max().unwrap_or(0);
+    (image_link(doc, id).is_some(), tier, width, size)
+}
+
+fn merge_duplicate_images(doc: &mut Document, group: &[NodeId]) {
+    let Some((&first, others)) = group.split_first() else { return };
+    if others.is_empty() { return; }
+    // A common selected width can hide different responsive alternatives.
+    // Keep separately declared srcsets unless their entire declaration
+    // agrees; choosing a best URL does not establish equivalence.
+    let responsive_sets: FxHashSet<_> = group.iter()
+        .filter_map(|&id| doc.get_attr(id, "srcset").map(str::trim))
+        .filter(|value| !value.is_empty())
+        .collect();
+    if responsive_sets.len() > 1 {
+        return;
+    }
+    // A labeled exact-src repeat may be intentional. Distinct link
+    // destinations are also authored content, not interchangeable copies.
+    if doc.get_attr(first, "src").is_some_and(|src| !src.is_empty())
+        && group.iter().all(|&id| !image_label(doc, id).is_empty()
+            && doc.get_attr(id, "src") == doc.get_attr(first, "src"))
+    {
+        return;
+    }
+    let links: FxHashSet<_> = group.iter().filter_map(|&id| image_link(doc, id)).collect();
+    if links.len() > 1 { return; }
+    let mut best = first;
+    for &candidate in others {
+        let (winner, loser) = if image_rank(doc, candidate) > image_rank(doc, best) {
+            (candidate, best)
+        } else { (best, candidate) };
+        if image_label(doc, winner).is_empty() {
+            let alt = image_label(doc, loser);
+            if !alt.is_empty() { doc.set_attr(winner, "alt", &alt); }
+        }
+        if doc.get_attr(winner, "src").is_none_or(|value| value.trim().is_empty())
+            && let Some(src) = doc.get_attr(loser, "src").map(str::to_owned)
+        {
+            doc.set_attr(winner, "src", &src);
+        }
+        doc.remove(loser);
+        best = winner;
+    }
 }
 
 pub(crate) fn lightbox_image_dedup(doc: &mut Document, content_id: NodeId) {

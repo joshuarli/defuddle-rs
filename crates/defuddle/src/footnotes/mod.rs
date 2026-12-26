@@ -119,7 +119,14 @@ pub(crate) fn standardize_footnotes(doc: &mut Document, content_id: NodeId) {
         if definitions.contains_key(&num) {
             let raw_display = doc.text_content(anchor_id).trim().to_string();
             let display = raw_display.trim_matches(['[', ']']);
-            let replacement = if raw_display != display {
+            // Reuse an enclosing standalone superscript rather than nesting
+            // a canonical reference inside an unrecognized outer <sup>.
+            let enclosing_sup = doc.parent(anchor_id).filter(|&parent| {
+                doc.tag_name_is(parent, "sup")
+                    && doc.children(parent).iter().all(|&child| child == anchor_id
+                        || doc.text_node_value(child).is_some_and(|text| text.trim().is_empty()))
+            });
+            let replacement = if raw_display != display && enclosing_sup.is_none() {
                 format!(
                     " <sup id=\"fnref:{num}\"><a data-fn-done=\"true\" href=\"#fn:{num}\">{display}</a></sup> "
                 )
@@ -128,7 +135,7 @@ pub(crate) fn standardize_footnotes(doc: &mut Document, content_id: NodeId) {
                     "<sup id=\"fnref:{num}\"><a data-fn-done=\"true\" href=\"#fn:{num}\">{display}</a></sup>"
                 )
             };
-            doc.replace_with_html(anchor_id, &replacement);
+            doc.replace_with_html(enclosing_sup.unwrap_or(anchor_id), &replacement);
         }
     }
     for selector in INLINE_REF_SELECTORS {

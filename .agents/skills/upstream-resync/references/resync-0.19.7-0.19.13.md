@@ -9,7 +9,7 @@ Source range: `3e8bde9f5f855bc968e95837a750c5968a9fe639..aabdc3156a69a45a14fce20
 | Prior port (`d4245da`): code cleanup | `143643a` |
 | Prior port (`5cb9900`): site adapters | `559a36f`, `7cfa7c9`, `182e018` |
 | Prior port (`1cc4ac0`): task lists | `798ab04` |
-| Table Markdown adaptation (this cluster) | `7fab5a3`, `280f1c7`, `c3aa79d` |
+| Table Markdown adaptation (landed `c1a7354`) | `7fab5a3`, `280f1c7`, `c3aa79d` |
 | Excluded: JS tooling, website, release versions/browser bundle naming | `5aefd87`, `0ccf587`, `ffad298`, `e32c045`, `694f4b9`, `6888a26`, `319cc98`, `a06d2b3`, `23b99fd`, `bffa914`, `aabdc31` |
 | Excluded from core: fetch/transcripts/live shadow DOM; transcript changes belong to separate extension owner | `057f934`, `97aa78b`, `d43f74c`, `37da908`, `9ccf69e` |
 | Open: extraction, selector, heading, picture source selection and code-scan parity | `54e23bb`, `06520f5`, `30886aa`, `f0007f9`, `b4241e9`, `13937e0`, `ba4b31b` |
@@ -19,6 +19,10 @@ Source range: `3e8bde9f5f855bc968e95837a750c5968a9fe639..aabdc3156a69a45a14fce20
 | Open: compare fenced cleanup semantics; JS optimization not a direct Rust port | `b56ed24`, `d627939` |
 | Open: static API/retry/image-option behavior; live DOM mutations excluded | `6ca661f`, `f2957bb`, `d40f4bc`, `71feda6`, `0daeb53`, `fbddfe4` |
 | Open: X redesign and static C2 Wiki adaptation; no fetch | `e9829b8`, `74c3ed7` |
-| Open: galleries, figure images/captions/dedup/complexity | `3c7dcbe`, `f39c7c0`, `479a382`, `4fa4608`, `a912a94`, `82e593f` |
+| Gallery content/identity adaptation (paragraph spacing still open) | `3c7dcbe`, `f39c7c0`, `479a382`, `4fa4608` |
+| Caption markup adaptation (repeated-caption text behavior still open) | `a912a94` |
+| Open: repeated-caption deduplication/complexity, if needed by Rust implementation | `82e593f` |
 
 The table cluster is a DOM/API adaptation of 7fab5a3, 280f1c7 and c3aa79d in `markdown.rs`, `pipeline.rs` and vendored htmd's table handler. The pinned synthetic upstream fixture and its original Markdown expected output live under `crates/defuddle/tests/fixtures/upstream-table/`. Existing HTML extraction and safe URL handling are unchanged; runtime fetch/browser/async remain excluded. Preserve Rust's existing pipe escaping and faithful-mode behavior rather than importing Turndown or changing public options. Verify the new fixture and the existing full corpus before changing expected outputs.
+
+The gallery cluster adapts `3c7dcbe`, `f39c7c0`, `479a382`, `4fa4608` and the caption-markup portion of `a912a94` in `standardize/images.rs`, `standardize/mod.rs` and canonical footnote handling. The targeted donor fixtures under `crates/defuddle/tests/fixtures/upstream-gallery/` preserve reachable assets, captions, links, and their order. Rust's conservative variant identity preserves origin/directory/non-size query and distinct links; archived resources are not inferred to be duplicates prior to localization. The donor gallery body comparison omits alt labels (existing Rust policy) and paragraph whitespace, but not content. Exact paragraph-level gallery normalization and repeated-caption text deduplication are not qualified by this port. Existing caption URLs/emphasis/citations now match the donor caption lines. No source baseline advance.
