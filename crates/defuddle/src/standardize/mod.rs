@@ -12,6 +12,7 @@ mod whitespace;
 // Re-exports for external callers
 pub(crate) use callouts::convert_alert_elements;
 pub(crate) use images::{localize_images, remove_small_images};
+pub(crate) use tables::unwrap_highlight_code_tables;
 pub(crate) use urls::resolve_urls;
 
 use elements::{
@@ -35,6 +36,7 @@ pub(crate) fn standardize_content(
     metadata_title: &str,
     local_images: Option<&rustc_hash::FxHashMap<String, String>>,
     note_sources: &crate::footnotes::NoteSources,
+    generated_code: &rustc_hash::FxHashSet<NodeId>,
 ) -> crate::footnotes::NoteOutput {
     let rich_headings = prepare_rich_headings(doc, content_id, note_sources);
     // Capture explicit note bodies before generic whitespace/wrapper cleanup
@@ -43,7 +45,7 @@ pub(crate) fn standardize_content(
     // Step order matches TypeScript standardizeContent()
     standardize_drop_caps(doc, content_id);
     standardize_spaces(doc, content_id);
-    move_inline_whitespace(doc, content_id);
+    move_inline_whitespace(doc, content_id, generated_code);
     standardize_preformatted_elements(doc, content_id);
     remove_html_comments(doc, content_id);
     standardize_headings(doc, content_id, metadata_title, &rich_headings);

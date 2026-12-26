@@ -568,6 +568,16 @@ fn parse_internal_once(
         standardize::convert_alert_elements(&mut doc)
     });
 
+    let (content_id, generated_code) = match (content_id, config.do_standardize) {
+        (Some(content), true) => {
+            let (content, generated) = diagnostics.measure("highlight code tables", || {
+                standardize::unwrap_highlight_code_tables(&mut doc, content)
+            });
+            (Some(content), generated)
+        }
+        _ => (content_id, rustc_hash::FxHashSet::default()),
+    };
+
     // Preserve only recognized, referenced note sources until standardization.
     let protected_notes = content_id.filter(|_| config.do_standardize)
         .map(|content| footnotes::retain_note_sources(&doc, content))
@@ -637,7 +647,7 @@ fn parse_internal_once(
 
         let note_output = if config.do_standardize {
             diagnostics.measure("standardize", || {
-                let note_output = standardize::standardize_content(&mut doc, content, &config.metadata.title, config.local_images, &protected_notes);
+                let note_output = standardize::standardize_content(&mut doc, content, &config.metadata.title, config.local_images, &protected_notes, &generated_code);
                 standardize::resolve_urls(&mut doc, content, config.page_url, config.local_images.is_some());
                 note_output
             })
