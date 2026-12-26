@@ -804,10 +804,51 @@ fn postprocess_markdown(md: &str) -> String {
     MarkdownPostprocessor::new(md).run()
 }
 
+#[derive(Clone, Copy)]
+struct Fence<'a> {
+    marker: u8,
+    length: usize,
+    quote_depth: usize,
+    list_prefix: &'a str,
+}
+
+fn indentation_columns(line: &str) -> usize {
+    line.bytes().take_while(|byte| matches!(byte, b' ' | b'\t'))
+        .fold(0, |column, byte| if byte == b'\t' {
+            (column / 4 + 1) * 4
+        } else {
+            column + 1
+        })
+}
+
+fn quote_prefix(line: &str) -> (usize, &str) {
+    let mut body = line.trim_start_matches([' ', '\t']);
+    let mut depth = 0;
+    while let Some(rest) = body.strip_prefix('>') {
+        depth += 1;
+        body = rest.trim_start_matches([' ', '\t']);
+    }
+    (depth, body)
+}
+
+fn fence_candidate(line: &str) -> Option<(Fence<'_>, &str)> {
+    let (quote_depth, body) = quote_prefix(line);
+    let marker = *body.as_bytes().first()?;
+    if !matches!(marker, b'`' | b'~') {
+        return None;
+    }
+    let length = body.bytes().take_while(|&byte| byte == marker).count();
+    if length < 3 {
+        return None;
+    }
+    let (list_prefix, _) = list_indentation(line);
+    Some((Fence { marker, length, quote_depth, list_prefix }, &body[length..]))
+}
+
 struct MarkdownPostprocessor<'a> {
     source: &'a str,
     output: String,
-    fence_length: Option<usize>,
+    fence: Option<Fence<'a>>,
     previous_blank: bool,
     filled_table_separator: bool,
     previous_nonempty_is_list: bool,
@@ -820,7 +861,7 @@ impl<'a> MarkdownPostprocessor<'a> {
         Self {
             source,
             output: String::with_capacity(source.len()),
-            fence_length: None,
+            fence: None,
             previous_blank: false,
             filled_table_separator: false,
             previous_nonempty_is_list: false,
@@ -837,29 +878,56 @@ impl<'a> MarkdownPostprocessor<'a> {
         while let Some(line) = lines.next() {
             let next_line = lines.peek().copied();
 
-            let fence_text = line.trim_start();
-            let ticks = fence_text.bytes().take_while(|byte| *byte == b'`').count();
-            if let Some(length) = self.fence_length {
-                self.output.push_str(line);
-                self.output.push('\n');
-                if ticks >= length && fence_text[ticks..].trim().is_empty() {
-                    self.fence_length = None;
+            let candidate = fence_candidate(line);
+            if let Some(open) = self.fence {
+                let list_indent = indentation_columns(open.list_prefix);
+                let current_indent = indentation_columns(line);
+                // Leaving either container ends an unclosed fence. A literal
+                // extra quote marker or deeper list-code delimiter is not a
+                // closing delimiter in the opening container.
+                let leaves_quote = open.quote_depth > 0 && quote_prefix(line).0 < open.quote_depth;
+                let leaves_list = list_indent > 0 && current_indent < list_indent;
+                if !line.trim().is_empty() && (leaves_quote || leaves_list) {
+                    self.fence = None;
+                    // The prior blank is a container boundary, not spacing
+                    // between tight list items in the same container.
+                    self.previous_nonempty_indent = 0;
+                    self.previous_nonempty_is_list = false;
+                } else {
+                    let before_outer_list_sibling = list_indent > 0
+                        && next_line.is_some_and(|next| !next.trim().is_empty()
+                            && indentation_columns(next) < list_indent);
+                    if line.is_empty() && open.quote_depth == 0 && !before_outer_list_sibling {
+                        self.output.push_str(open.list_prefix);
+                    }
+                    self.output.push_str(line);
+                    self.output.push('\n');
+                    if candidate.is_some_and(|(close, info)| {
+                        close.marker == open.marker && close.length >= open.length
+                            && close.quote_depth == open.quote_depth && info.trim().is_empty()
+                            && (list_indent == 0 || current_indent.saturating_sub(list_indent) <= 3)
+                    }) {
+                        self.fence = None;
+                    }
+                    self.previous_blank = false;
+                    self.previous_hn_metadata = false;
+                    previous_line = Some(line);
+                    continue;
                 }
-                self.previous_blank = false;
-                self.previous_hn_metadata = false;
-                previous_line = Some(line);
-                continue;
             }
 
-            if ticks >= 3 {
-                let (prefix, _) = list_indentation(line);
-                self.output.push_str(prefix);
-                self.flush_line(fence_text.trim_end(), true);
-                self.fence_length = Some(ticks);
+            if let Some((open, info)) = candidate {
+                // A backtick fence's info string cannot contain backticks.
+                // Preserve a line starting with a multi-backtick inline span
+                // as before, but do not disable cleanup on subsequent lines.
+                let is_inline = open.marker == b'`' && info.contains('`');
+                self.output.push_str(open.list_prefix);
+                self.flush_line(line.trim(), true);
+                self.fence = if is_inline { None } else { Some(open) };
                 self.previous_blank = false;
                 self.filled_table_separator = false;
                 self.previous_nonempty_is_list = false;
-                self.previous_nonempty_indent = prefix.len();
+                self.previous_nonempty_indent = open.list_prefix.len();
                 self.previous_hn_metadata = false;
                 previous_line = Some(line);
                 continue;
@@ -2123,6 +2191,65 @@ mod tests {
         assert_eq!(html_to_markdown(top), "Top\n\n```text\none\n\n| literal | <br> |\n# **heading**\ntwo\n```\n\nAfter");
         let quote = "<ul><li><p>Item</p><blockquote><p>Literal &lt;br&gt; and <em>quoted</em></p><p>Another quote</p></blockquote><p>After quote</p></li><li>Next</li></ul>";
         assert_eq!(html_to_markdown(quote), "- Item\n\n\t> Literal \\<br> and *quoted*\n\t> \n\t> Another quote\n\n\tAfter quote\n- Next");
+    }
+
+    #[test]
+    fn upstream_quoted_fence_keeps_literal_code_and_empty_quote_lines() {
+        let donor = "<article><blockquote><pre><code>a\n\n\nb</code></pre></blockquote></article>";
+        assert_eq!(html_to_markdown(donor), "> ```\n> a\n> \n> \n> b\n> ```");
+        let html = "<article><blockquote><pre><code>a\n\nb = y[](z)\nprint(\"wow!![a](b)\")\n&gt;\n&gt;\n&gt;\nend</code></pre></blockquote><p>After <strong>outside</strong>and text.</p></article>";
+        assert_eq!(html_to_markdown(html), "> ```\n> a\n> \n> b = y[](z)\n> print(\"wow!![a](b)\")\n> >\n> >\n> >\n> end\n> ```\n\nAfter **outside** and text.");
+    }
+
+    #[test]
+    fn upstream_inline_leading_backticks_do_not_open_a_fence() {
+        let donor = "<article><p><code>a`b``c</code> starts the line</p><p>First</p><a href=\"https://example.com/x\"></a><p>Second</p></article>";
+        assert_eq!(html_to_markdown(donor), "```a`b``c``` starts the line\n\nFirst\n\nSecond");
+        let raw = "```a`b``c``` starts the line\n\n**outside**and text\n\nBefore [](/empty) after";
+        assert_eq!(postprocess_markdown(raw), "```a`b``c``` starts the line\n\n**outside** and text\n\nBefore  after");
+    }
+
+    #[test]
+    fn upstream_nested_fence_keeps_blank_line_indentation() {
+        let html = "<article><ul><li>Item<pre><code>a\n\nb</code></pre></li></ul></article>";
+        // Rust already separates the list-item block with a blank line; keep
+        // that structural spacing and the donor's actual fenced body intact.
+        assert_eq!(html_to_markdown(html), "- Item\n\n\t```\n\ta\n\t\n\tb\n\t```");
+    }
+
+    #[test]
+    fn upstream_top_level_fences_keep_literals_and_empty_link_boundaries() {
+        let html = "<article><p>Intro</p><pre><code>a = 1\n\n\n\nb = y[](z)\nprint(\"wow!![a](b)\")\n&gt;\n&gt;\n&gt;</code></pre></article>";
+        assert_eq!(html_to_markdown(html), "Intro\n\n```\na = 1\n\n\n\nb = y[](z)\nprint(\"wow!![a](b)\")\n>\n>\n>\n```");
+        assert_eq!(html_to_markdown("<article><pre><code>a\n```\n\n\n\nb</code></pre></article>"), "````\na\n```\n\n\n\nb\n````");
+        assert_eq!(html_to_markdown("<article><p>First</p><a href='https://example.com/x'></a><pre><code>x</code></pre></article>"), "First\n\n```\nx\n```");
+    }
+
+    #[test]
+    fn fence_closing_requires_matching_type_length_and_quote_depth() {
+        let quoted = "\t> > ````text\n\t> > b = y[](z)\n\t> > ```\n\t> > > ````\n\t> > ~~~~\n\t> > print(\"wow!![a](b)\")\n\t> > ````\n\n**outside**and";
+        assert_eq!(postprocess_markdown(&format!("- Item\n\n{quoted}")), "- Item\n\n\t> > ````text\n\t> > b = y[](z)\n\t> > ```\n\t> > > ````\n\t> > ~~~~\n\t> > print(\"wow!![a](b)\")\n\t> > ````\n\n**outside** and");
+        let tilde = "~~~~text\n````\n~~~\nraw[](url)\n~~~~\n\n**outside**and";
+        assert_eq!(postprocess_markdown(tilde), "~~~~text\n````\n~~~\nraw[](url)\n~~~~\n\n**outside** and");
+    }
+
+    #[test]
+    fn nested_fence_closer_respects_opening_list_indentation() {
+        let raw = "- Item\n\n\t````\n\t\t````\n\tb = y[](z)\n\t  ````\n- Next **outside**and";
+        assert_eq!(postprocess_markdown(raw), "- Item\n\n\t````\n\t\t````\n\tb = y[](z)\n\t  ````\n- Next **outside** and");
+        let html = "<ul><li>Item<pre><code>a\n    ```\nb = y[](z)</code></pre></li><li>Next <strong>outside</strong>and</li></ul>";
+        assert_eq!(html_to_markdown(html), "- Item\n\n\t````\n\ta\n\t    ```\n\tb = y[](z)\n\t````\n- Next **outside** and");
+    }
+
+    #[test]
+    fn leaving_unclosed_nested_list_fence_does_not_swallow_outer_sibling() {
+        let raw = "- Item\n\n\t```\n\traw[](url)\n\n- Next **outside**and";
+        assert_eq!(postprocess_markdown(raw), "- Item\n\n\t```\n\traw[](url)\n\n- Next **outside** and");
+    }
+
+    #[test]
+    fn leaving_unclosed_quoted_fence_resumes_ordinary_cleanup() {
+        assert_eq!(postprocess_markdown("> ```\n> raw[](url)\n\n**outside**and"), "> ```\n> raw[](url)\n\n**outside** and");
     }
 
     #[test]
