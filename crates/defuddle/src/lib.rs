@@ -635,12 +635,15 @@ fn parse_internal_once(
             standardize::resolve_urls(&mut doc, content, config.page_url, config.local_images.is_some())
         });
 
-        if config.do_standardize {
+        let note_output = if config.do_standardize {
             diagnostics.measure("standardize", || {
-                standardize::standardize_content(&mut doc, content, &config.metadata.title, config.local_images, &protected_notes);
+                let note_output = standardize::standardize_content(&mut doc, content, &config.metadata.title, config.local_images, &protected_notes);
                 standardize::resolve_urls(&mut doc, content, config.page_url, config.local_images.is_some());
-            });
-        }
+                note_output
+            })
+        } else {
+            footnotes::NoteOutput::default()
+        };
 
         // Recognized hidden note wrappers were retained only for the note
         // collector; anything it did not consume remains hidden and is removed.
@@ -666,6 +669,7 @@ fn parse_internal_once(
                 &mut doc,
                 content,
                 Some(extracted_html.as_str()),
+                &note_output,
                 diagnostics,
             );
             let markdown = markdown::normalize_origin_links(&markdown_raw);

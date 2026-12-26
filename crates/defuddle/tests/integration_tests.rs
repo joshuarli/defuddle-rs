@@ -1764,3 +1764,48 @@ fn explicit_note_does_not_duplicate_unrelated_footnotes_id() {
     assert!(md.contains("An unrelated heading-like label.") && md.contains("[^1]: New note"), "{md}");
     assert_eq!(result.content.matches(r#"id="footnotes""#).count(), 1, "{}", result.content);
 }
+
+#[test]
+fn explicit_note_does_not_repurpose_authored_footnotes_list() {
+    let html = r##"<article><div id="footnotes"><ol><li>Ordinary first</li><li>Ordinary second</li></ol></div><p>Claim<span class="ltx_note ltx_role_footnote"><sup class="ltx_note_mark">1</sup><span class="ltx_note_outer" hidden><span class="ltx_note_content">New note</span></span></span>.</p></article>"##;
+    let result = defuddle::parse_html(html, defuddle::DefuddleOptions {
+        content_selector: Some("article".into()),
+        separate_markdown: true,
+        ..Default::default()
+    }).expect("authored list remains independent");
+    let md = result.content_markdown.as_deref().unwrap();
+    assert!(md.contains("1. Ordinary first\n2. Ordinary second"), "{md}");
+    assert!(md.contains("[^1]: New note"), "{md}");
+    assert!(result.content.contains(r#"<div id="footnotes"><ol><li>Ordinary first</li><li>Ordinary second</li></ol></div>"#), "{}", result.content);
+    assert_eq!(result.content.matches(r#"id="footnotes""#).count(), 1);
+    assert_eq!(result.content.matches(r#"class="defuddle-explicit-footnotes""#).count(), 1);
+}
+
+#[test]
+fn only_actual_generated_note_markers_enable_special_markdown() {
+    let html = r##"<article>
+      <div class="defuddle-explicit-footnotes"><ol><li id="fn:77">Authored fake list</li></ol></div>
+      <div id="footnotes"><ol><li id="fn:4"><div class="defuddle-note-content"><span class="math math-inline">literal</span></div></li></ol></div>
+      <p>Claim<span class="ltx_note ltx_role_footnote"><sup class="ltx_note_mark">1</sup><span class="ltx_note_outer" hidden><span class="ltx_note_content">New note</span></span></span>.</p>
+    </article>"##;
+    let options = defuddle::DefuddleOptions {
+        content_selector: Some("article".into()),
+        separate_markdown: true,
+        ..Default::default()
+    };
+    let result = defuddle::parse_html(html, options.clone()).expect("actual and authored markers");
+    let md = result.content_markdown.as_deref().unwrap();
+    assert!(md.contains("1. Authored fake list") && !md.contains("[^77]:"), "{md}");
+    // The authored ID already had the preexisting legacy renderer; the
+    // authored body class must not switch that legacy body to math rendering.
+    assert!(md.contains("[^4]: literal") && !md.contains("[^4]: $literal$"), "{md}");
+    assert!(md.contains("[^78]: New note"), "{md}");
+    assert!(result.content.contains(r#"class="defuddle-explicit-footnotes""#), "{}", result.content);
+    assert!(result.content.contains(r#"id="fn:77""#), "{}", result.content);
+    let raw = defuddle::parse_html(html, defuddle::DefuddleOptions {
+        standardize: Some(false), ..options
+    }).expect("raw authored marker extraction");
+    let raw_md = raw.content_markdown.as_deref().unwrap();
+    assert!(raw_md.contains("1. Authored fake list") && !raw_md.contains("[^77]:"), "{raw_md}");
+    assert!(raw_md.contains("[^4]: literal") && !raw_md.contains("[^4]: $literal$"), "{raw_md}");
+}

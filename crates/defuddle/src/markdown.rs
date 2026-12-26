@@ -116,14 +116,15 @@ pub(crate) fn html_to_markdown_with_diagnostics(
 fn html_to_markdown_internal(html: &str, mut diagnostics: Option<&mut Diagnostics>) -> String {
     let cleaned = preprocess_html_for_markdown_with_diagnostics(html, &mut diagnostics);
 
-    convert_cleaned_html_to_markdown(&cleaned, &mut diagnostics)
+    convert_cleaned_html_to_markdown(&cleaned, &mut diagnostics, false)
 }
 
 fn convert_cleaned_html_to_markdown(
     cleaned: &str,
     diagnostics: &mut Option<&mut Diagnostics>,
+    explicit_notes: bool,
 ) -> String {
-    let converter = build_converter();
+    let converter = build_converter(explicit_notes);
 
     let converted = measure_phase(diagnostics, "markdown convert", || {
         converter.convert(cleaned)
@@ -149,7 +150,7 @@ fn measure_phase<T>(
 }
 
 /// Build the HtmlToMarkdown converter with all custom handlers.
-fn build_converter() -> HtmlToMarkdown {
+fn build_converter(explicit_notes: bool) -> HtmlToMarkdown {
     let mut builder = HtmlToMarkdown::builder()
         .options(htmd::options::Options {
             heading_style: HeadingStyle::Atx,
@@ -380,7 +381,7 @@ fn build_converter() -> HtmlToMarkdown {
                 .attrs
                 .iter()
                 .any(|a| (&*a.name.local == "id" && a.value.as_ref() == "footnotes")
-                    || (&*a.name.local == "class" && a.value.as_ref() == "defuddle-explicit-footnotes"));
+                    || (explicit_notes && &*a.name.local == "class" && a.value.as_ref() == "defuddle-explicit-footnotes"));
             if !is_footnotes {
                 return _h.fallback(el);
             }
@@ -421,7 +422,7 @@ fn build_converter() -> HtmlToMarkdown {
                                             ..
                                         } => {
                                             let tag = &*name.local;
-                                            if tag == "div" && attrs.borrow().iter().any(|attr| {
+                                            if explicit_notes && tag == "div" && attrs.borrow().iter().any(|attr| {
                                                 &*attr.name.local == "class"
                                                     && attr.value.as_ref() == "defuddle-note-content"
                                             }) {
@@ -496,7 +497,10 @@ fn build_converter() -> HtmlToMarkdown {
                 }
             }
             if result.is_empty() {
-                None
+                // In an explicit-note run, an unrelated authored #footnotes
+                // remains ordinary content rather than being reinterpreted
+                // or lost when our separate generated section is added.
+                if explicit_notes { _h.fallback(el) } else { None }
             } else {
                 Some(HandlerResult {
                     content: result.trim().to_string(),
@@ -1930,8 +1934,31 @@ pub(crate) fn content_to_markdown_mut_with_diagnostics(
     doc: &mut Document,
     content_id: NodeId,
     serialized_outer_html: Option<&str>,
+    note_output: &crate::footnotes::NoteOutput,
     diagnostics: &mut Diagnostics,
 ) -> String {
+    let explicit_notes = !note_output.bodies.is_empty();
+    let mut stripped_markers = false;
+    if explicit_notes {
+        // Author-controlled classes are not authority for special rendering.
+        // Only the actual generated body/section nodes keep the marker while
+        // serializing Markdown; the returned extracted HTML is already saved.
+        for node in doc.query_selector_all_in_subtree(content_id, ".defuddle-note-content, .defuddle-explicit-footnotes") {
+            let Some(value) = doc.get_attr(node, "class") else { continue };
+            let kept = value.split_whitespace().filter(|token| {
+                match *token {
+                    "defuddle-note-content" => note_output.bodies.contains(&node),
+                    "defuddle-explicit-footnotes" => note_output.collision_section == Some(node),
+                    _ => true,
+                }
+            }).collect::<Vec<_>>().join(" ");
+            if kept != value {
+                if kept.is_empty() { doc.remove_attr(node, "class"); }
+                else { doc.set_attr(node, "class", &kept); }
+                stripped_markers = true;
+            }
+        }
+    }
     let needs_dom_preprocess = ["img", "table", "iframe"].iter().any(|selector| {
         !doc.query_selector_all_in_subtree(content_id, selector)
             .is_empty()
@@ -1940,6 +1967,8 @@ pub(crate) fn content_to_markdown_mut_with_diagnostics(
     let html: Cow<'_, str> = measure_phase(&mut diagnostics, "markdown serialize", || {
         if needs_dom_preprocess {
             preprocess_markdown_dom(doc, content_id);
+            Cow::Owned(doc.inner_html(content_id))
+        } else if stripped_markers {
             Cow::Owned(doc.inner_html(content_id))
         } else if let Some(inner_html) = serialized_outer_html
             .and_then(|outer_html| inner_html_from_outer_html(doc.tag_name(content_id), outer_html))
@@ -1952,7 +1981,7 @@ pub(crate) fn content_to_markdown_mut_with_diagnostics(
     let cleaned = measure_phase(&mut diagnostics, "markdown preprocess", || {
         preprocess_html_text(&html)
     });
-    convert_cleaned_html_to_markdown(&cleaned, &mut diagnostics)
+    convert_cleaned_html_to_markdown(&cleaned, &mut diagnostics, explicit_notes)
 }
 
 fn inner_html_from_outer_html<'a>(tag_name: &str, outer_html: &'a str) -> Option<&'a str> {

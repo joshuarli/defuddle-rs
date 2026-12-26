@@ -302,9 +302,15 @@ pub(crate) fn collect(doc: &mut Document, content: NodeId, sources: &NoteSources
     notes
 }
 
-pub(crate) fn finish(doc: &mut Document, content: NodeId, notes: Vec<Note>) -> FxHashSet<NodeId> {
+#[derive(Default)]
+pub(crate) struct NoteOutput {
+    pub(crate) bodies: FxHashSet<NodeId>,
+    pub(crate) collision_section: Option<NodeId>,
+}
+
+pub(crate) fn finish(doc: &mut Document, content: NodeId, notes: Vec<Note>, legacy_list: Option<NodeId>) -> NoteOutput {
     if notes.is_empty() {
-        return FxHashSet::default();
+        return NoteOutput::default();
     }
     let mut used = FxHashSet::default();
     for node in doc.query_selector_all_in_subtree(content, "[id]") {
@@ -342,30 +348,27 @@ pub(crate) fn finish(doc: &mut Document, content: NodeId, notes: Vec<Note>) -> F
         number = number.checked_add(1).unwrap_or(1);
     }
     if definitions.is_empty() {
-        return FxHashSet::default();
+        return NoteOutput::default();
     }
-    // Legacy normalization may already have generated the canonical list.
-    // Extend it without changing existing reference identities or numbering.
-    let existing = doc.query_selector_all_in_subtree(content, "[id=\"footnotes\"]");
-    let existing_list = match existing.as_slice() {
-        [section] if doc.tag_name_is(*section, "div") => {
-            doc.children(*section).iter().copied().find(|&id| doc.tag_name_is(id, "ol"))
-        }
-        _ => None,
-    };
-    let list = existing_list.unwrap_or_else(|| {
-        // An unrelated authored ID must not be duplicated or repurposed.
-        // Use the explicit-section class for this collision only.
-        let attrs = if existing.is_empty() { [("id", "footnotes")] }
-            else { [("class", "defuddle-explicit-footnotes")] };
+    // Reuse only the actual legacy-generated list, not an authored element
+    // with a superficially matching ID and shape.
+    let mut collision_section = None;
+    let list = legacy_list.filter(|&list| {
+        !doc.is_removed(list) && doc.contains(content, list)
+    }).unwrap_or_else(|| {
+        let collision = !doc.query_selector_all_in_subtree(content, "[id=\"footnotes\"]").is_empty();
+        let attrs = if collision { [("class", "defuddle-explicit-footnotes")] }
+            else { [("id", "footnotes")] };
         let section = doc.create_element(content, "div", &attrs);
+        if collision { collision_section = Some(section); }
         doc.create_element(section, "ol", &[])
     });
     let before = doc.children(list).len();
     doc.append_html(list, &definitions);
     // Keep these explicit source bodies' whitespace for ordinary Markdown
     // conversion. Track actual new nodes rather than trusting authored classes.
-    doc.children(list)[before..].iter().filter_map(|&item| {
+    let bodies = doc.children(list)[before..].iter().filter_map(|&item| {
         doc.children(item).iter().copied().find(|&body| class(doc, body, "defuddle-note-content"))
-    }).collect()
+    }).collect();
+    NoteOutput { bodies, collision_section }
 }
