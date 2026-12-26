@@ -509,10 +509,11 @@ pub(crate) fn standardize_drop_caps(doc: &mut Document, content_id: NodeId) {
     }
 }
 
-pub(crate) fn remove_permalink_anchors(doc: &mut Document, content_id: NodeId) {
+pub(crate) fn remove_permalink_anchors(doc: &mut Document, content_id: NodeId, rich: &FxHashSet<NodeId>) {
     for level in 1..=6 {
         let headings = doc.query_selector_all_in_subtree(content_id, &format!("h{level}"));
         for h_id in headings {
+            if rich.contains(&h_id) { continue; }
             let anchors: Vec<NodeId> = doc
                 .children(h_id)
                 .to_vec()

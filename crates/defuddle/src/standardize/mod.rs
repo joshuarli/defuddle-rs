@@ -21,7 +21,7 @@ use elements::{
     replace_custom_elements, resolve_svg_colors, standardize_drop_caps, standardize_element_roles,
     standardize_preformatted_elements, strip_extra_br_elements, unwrap_figure_content_wrappers,
 };
-use headings::{remove_trailing_headings, simplify_heading_children, standardize_headings};
+use headings::{prepare_rich_headings, remove_trailing_headings, simplify_heading_children, standardize_headings};
 use images::{
     dedup_images, normalize_srcset_attributes, recover_lazy_images, recover_noscript_images,
     remove_base64_placeholder_images, remove_empty_video_elements,
@@ -36,6 +36,7 @@ pub(crate) fn standardize_content(
     local_images: Option<&rustc_hash::FxHashMap<String, String>>,
     note_sources: &crate::footnotes::NoteSources,
 ) -> crate::footnotes::NoteOutput {
+    let rich_headings = prepare_rich_headings(doc, content_id, note_sources);
     // Capture explicit note bodies before generic whitespace/wrapper cleanup
     // can discard meaningful LaTeXML math spacing or source identities.
     let explicit_notes = crate::footnotes::collect_explicit_notes(doc, content_id, note_sources);
@@ -50,15 +51,15 @@ pub(crate) fn standardize_content(
     unwrap_layout_tables(doc, content_id);
     normalize_data_tables(doc, content_id);
     standardize_element_roles(doc, content_id);
-    simplify_heading_children(doc, content_id);
+    simplify_heading_children(doc, content_id, &rich_headings);
     resolve_svg_colors(doc, content_id);
     replace_custom_elements(doc, content_id);
     convert_data_as_spans(doc, content_id);
     convert_block_spans(doc, content_id);
     flatten_definition_lists(doc, content_id);
     flatten_wrapper_elements(doc, content_id);
-    remove_permalink_anchors(doc, content_id);
-    let legacy_list = crate::footnotes::standardize_footnotes(doc, content_id);
+    remove_permalink_anchors(doc, content_id, &rich_headings);
+    let legacy_list = crate::footnotes::standardize_footnotes(doc, content_id, &note_sources.named_ref_nodes);
     let note_output = crate::footnotes::finish_explicit_notes(doc, content_id, explicit_notes, legacy_list);
     recover_noscript_images(doc, content_id);
     recover_lazy_images(doc, content_id, local_images);
@@ -83,7 +84,9 @@ pub(crate) fn standardize_content(
     remove_orphaned_dividers(doc, content_id);
     convert_embedded_elements(doc, content_id);
     strip_extra_br_elements(doc, content_id);
-    remove_empty_lines(doc, content_id, &note_output.bodies);
+    let mut preserve_whitespace = note_output.bodies.clone();
+    preserve_whitespace.extend(rich_headings);
+    remove_empty_lines(doc, content_id, &preserve_whitespace);
     note_output
 }
 
@@ -102,9 +105,17 @@ pub(crate) fn standardize_extractor_output(doc: &mut Document, content_id: NodeI
 fn strip_unwanted_attributes(doc: &mut Document, content_id: NodeId) {
     let all_els = doc.query_selector_all_in_subtree(content_id, "*");
     for id in all_els {
+        let heading_math = (doc.tag_name_is(id, "math") || doc.tag_name_is(id, "annotation"))
+            && doc.closest(id, "math").is_some_and(|math| crate::footnotes::has_inline_mathml_tex(doc, math))
+            && doc.has_closest(id, &["h1", "h2", "h3", "h4", "h5", "h6"]);
+        let math_alt = heading_math && doc.tag_name_is(id, "math");
+        let tex_annotation = heading_math && doc.tag_name_is(id, "annotation")
+            && doc.get_attr(id, "encoding") == Some("application/x-tex");
         doc.retain_attributes(id, |name| {
             name.eq_ignore_ascii_case("class")
                 || name.eq_ignore_ascii_case("id")
+                || (math_alt && name == "alttext")
+                || (tex_annotation && name == "encoding")
                 || ALLOWED_ATTRIBUTES
                     .iter()
                     .any(|attribute| name.eq_ignore_ascii_case(attribute))

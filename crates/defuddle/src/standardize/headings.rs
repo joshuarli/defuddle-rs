@@ -1,4 +1,48 @@
 use crate::dom::{Document, NodeId};
+use rustc_hash::FxHashSet;
+
+pub(crate) fn prepare_rich_headings(
+    doc: &mut Document,
+    content: NodeId,
+    notes: &crate::footnotes::NoteSources,
+) -> FxHashSet<NodeId> {
+    let mut rich = FxHashSet::default();
+    for heading in doc.query_selector_all_in_subtree(content, "h1,h2,h3,h4,h5,h6") {
+        if !doc.query_selector_all_in_subtree(heading, "math").iter()
+            .any(|&math| crate::footnotes::has_inline_mathml_tex(doc, math))
+            && !notes.has_named_ref_in(doc, heading)
+        {
+            continue;
+        }
+        rich.insert(heading);
+        // Keep genuine links, math, accessible text and original heading ID.
+        // A wrapper around the title may also contain a decorative permalink;
+        // remove only that decoration, never the containing title.
+        for node in doc.query_selector_all_in_subtree(heading, "*") {
+            if node == heading || doc.is_removed(node) || doc.closest(node, "math").is_some() {
+                continue;
+            }
+            let tag = doc.tag_name(node);
+            if tag == "a" {
+                let text = doc.text_content(node);
+                if doc.get_attr(node, "href").is_some_and(|href| href.starts_with('#'))
+                    && matches!(text.trim(), "#" | "¶" | "§" | "🔗")
+                {
+                    doc.remove(node);
+                }
+            } else if tag == "button" && doc.closest(node, ".permalink-widget").is_some()
+                && doc.text_content(node).trim().eq_ignore_ascii_case("copy link")
+            {
+                doc.remove(node);
+            } else if tag.contains('-') && !doc.is_svg_element(node) {
+                // Custom phrasing content belongs in this heading, not a
+                // nested div which Markdown would split into a second block.
+                doc.set_tag_name(node, "span");
+            }
+        }
+    }
+    rich
+}
 
 pub(crate) fn standardize_headings(doc: &mut Document, content_id: NodeId, metadata_title: &str) {
     // Promote h1 → h2 (same as upstream)
@@ -56,10 +100,12 @@ pub(crate) fn remove_trailing_headings(doc: &mut Document, content_id: NodeId) {
     }
 }
 
-pub(crate) fn simplify_heading_children(doc: &mut Document, content_id: NodeId) {
+pub(crate) fn simplify_heading_children(doc: &mut Document, content_id: NodeId, rich: &FxHashSet<NodeId>) {
     for level in 1..=6 {
         let headings = doc.query_selector_all_in_subtree(content_id, &format!("h{level}"));
         for h_id in headings {
+            // Rich headings were already handled without destroying links.
+            if rich.contains(&h_id) { continue; }
             for anchor in doc.query_selector_all_in_subtree(h_id, "a") {
                 if doc
                     .get_attr(anchor, "href")
