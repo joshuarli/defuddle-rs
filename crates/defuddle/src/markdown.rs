@@ -657,12 +657,18 @@ fn preprocess_html_text_with_diagnostics<'a>(
 ) -> Cow<'a, str> {
     let html = measure_phase(diagnostics, "markdown text basic", || {
         let mut html: Cow<'a, str> = Cow::Borrowed(html);
+        // Keep cell breaks as elements for htmd's table handler. The DOM
+        // preprocessing path converts ordinary breaks outside cells as before.
+        let has_table = html.contains("<table");
         for (pattern, replacement) in [
             ("&nbsp;", " "),
             ("<br>", "\n"),
             ("<br/>", "\n"),
             ("<br />", "\n"),
         ] {
+            if has_table && pattern.starts_with("<br") {
+                continue;
+            }
             if html.contains(pattern) {
                 html = Cow::Owned(html.replace(pattern, replacement));
             }
@@ -746,7 +752,17 @@ fn preprocess_markdown_dom(doc: &mut Document, root: NodeId) {
         }
     }
 
-    for id in doc.query_selector_all_in_subtree(root, "table") {
+    let tables = doc.query_selector_all_in_subtree(root, "table");
+    if !tables.is_empty() {
+        // Only the cell handler needs actual <br> tags; preserve the
+        // established text preprocessing for ordinary prose in table pages.
+        for br in doc.query_selector_all_in_subtree(root, "br") {
+            if !doc.has_closest(br, &["td", "th"]) && doc.attr_names(br).is_empty() {
+                doc.replace_with_html(br, "<body>\n</body>");
+            }
+        }
+    }
+    for id in tables {
         for attr in doc.attr_names(id).to_vec() {
             doc.remove_attr(id, &attr);
         }
@@ -1142,9 +1158,20 @@ fn fix_inline_spacing_line_stateful(line: Cow<'_, str>) -> Cow<'_, str> {
     let source = line.as_ref();
     let mut output = String::with_capacity(line.len());
     let mut cursor = 0;
+    let table_row = source.starts_with('|') && source.ends_with('|');
 
     while cursor < source.len() {
         let rest = &source[cursor..];
+        // The table handler has already flattened fenced code to one line.
+        // Do not interpret its fence as separate inline-code delimiters.
+        if table_row && rest.starts_with("```")
+            && let Some(close) = rest[3..].find("```")
+        {
+            let end = close + 6;
+            output.push_str(&rest[..end]);
+            cursor += end;
+            continue;
+        }
         if rest.starts_with('`')
             && let Some(close_rel) = rest[1..].find('`')
         {
@@ -1320,6 +1347,7 @@ fn escape_tag_like_line(line: Cow<'_, str>) -> Cow<'_, str> {
     let source = line.as_ref();
     let mut output = String::with_capacity(source.len());
     let mut cursor = 0;
+    let table_row = source.starts_with('|') && source.ends_with('|');
     while cursor < source.len() {
         let rest = &source[cursor..];
         if rest.starts_with('`')
@@ -1330,7 +1358,10 @@ fn escape_tag_like_line(line: Cow<'_, str>) -> Cow<'_, str> {
             cursor = close + 1;
             continue;
         }
-        if rest.starts_with('<') && looks_like_tag(&rest[1..]) {
+        if rest.starts_with('<')
+            && !(table_row && rest.starts_with("<br>"))
+            && looks_like_tag(&rest[1..])
+        {
             output.push('\\');
         }
         let character = rest.chars().next().expect("cursor is within line");

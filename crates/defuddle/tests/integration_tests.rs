@@ -1336,3 +1336,47 @@ fn local_image_policy_applies_to_schema_markdown_fallback() {
     assert!(markdown.contains("![](images/image-1.png)"), "{markdown}");
     assert!(!markdown.contains("missing.png"), "{markdown}");
 }
+
+#[test]
+fn upstream_table_cell_breaks_caption_and_prices() {
+    let input = include_str!("fixtures/upstream-table/elements--table-cell-breaks.html");
+    let oracle = include_str!("fixtures/upstream-table/elements--table-cell-breaks.md");
+    let expected = oracle.split_once("\n```\n\n").unwrap().1.trim_end();
+    let result = defuddle::parse_html(
+        input,
+        defuddle::DefuddleOptions {
+            url: Some("https://www.example.com/article/airports".into()),
+            separate_markdown: true,
+            ..Default::default()
+        },
+    ).expect("upstream fixture parses");
+    assert_eq!(result.content_markdown.as_deref(), Some(expected));
+}
+
+#[test]
+fn table_markdown_preserves_real_breaks_but_escapes_literal_markup() {
+    let html = r#"<article><h1>Table example</h1><p>Before<br>after.</p>
+        <p>The following table describes text values and literal markup examples.</p>
+        <table><caption><em>Text</em> and <a href="/report">report</a></caption>
+        <thead><tr><th>Type</th><th>Content</th></tr></thead>
+        <tbody><tr><td>Break</td><td>One<br>Two</td></tr>
+        <tr><td>Literal</td><td>&lt;br&gt; and &lt;img&gt;</td></tr>
+        <tr><td>Pipe</td><td>One | Two</td></tr></tbody></table>
+        <p>End<br>of prose.</p></article>"#;
+    let result = defuddle::parse_html(
+        html,
+        defuddle::DefuddleOptions {
+            url: Some("https://example.com/page".into()),
+            content_selector: Some("article".into()),
+            separate_markdown: true,
+            ..Default::default()
+        },
+    ).expect("table fixture parses");
+    let md = result.content_markdown.as_deref().unwrap();
+    assert!(md.contains("*Text* and [report](https://example.com/report)\n\n|"), "{md}");
+    assert!(md.contains("| Break | One<br>Two |"), "{md}");
+    assert!(md.contains(r"| Literal | \<br> and \<img> |"), "{md}");
+    assert!(md.contains("| Pipe | One &#124; Two |"), "{md}");
+    assert!(md.contains("Before after."), "{md}");
+    assert!(md.contains("End of prose."), "{md}");
+}

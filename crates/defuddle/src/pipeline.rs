@@ -1655,6 +1655,10 @@ fn remove_trailing_with_cascade(doc: &mut Document, target: NodeId, content_id: 
 fn remove_table_of_contents(doc: &mut Document, content_id: NodeId) {
     let lists = doc.query_selector_all_in_subtree(content_id, "ul,ol");
     for list_id in lists {
+        // An anchor list inside a data cell is part of that cell, not page navigation.
+        if doc.has_closest(list_id, &["td", "th"]) {
+            continue;
+        }
         let items = doc.query_selector_all_in_subtree(list_id, "li");
         if items.len() < 3 {
             continue;
@@ -2013,6 +2017,22 @@ mod tests {
         remove_by_selector, remove_content_patterns,
     };
     use crate::dom::Document;
+
+    #[test]
+    fn table_cell_anchor_list_is_not_page_navigation() {
+        let links = "<ul><li><a href='#one'>One</a></li><li><a href='#two'>Two</a></li><li><a href='#three'>Three</a></li></ul>";
+        let mut cell = Document::parse(&format!("<table><tbody><tr><td>{links}</td></tr></tbody></table>"));
+        let table = cell.query_selector_all("table")[0];
+        super::remove_table_of_contents(&mut cell, table);
+        assert!(cell.outer_html(table).contains("Three"));
+
+        let mut article = Document::parse(&format!("<article>{links}<p>Article text.</p></article>"));
+        let root = article.query_selector_all("article")[0];
+        super::remove_table_of_contents(&mut article, root);
+        let output = article.outer_html(root);
+        assert!(!output.contains("<ul>"));
+        assert!(output.contains("Article text."));
+    }
 
     #[test]
     fn removes_read_time_attributes_but_keeps_code_examples() {

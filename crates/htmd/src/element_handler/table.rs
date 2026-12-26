@@ -164,18 +164,27 @@ pub(crate) fn table_handler(handlers: &dyn Handlers, element: Element) -> Option
     // Build the Markdown table
     let mut table_md = String::from("\n\n");
 
+    let preserve_breaks = handlers.options().translation_mode == TranslationMode::Pure;
+    let mut has_caption = false;
     for caption in captions {
-        table_md.push_str(&format!("{caption}\n"));
+        if !caption.is_empty() || !preserve_breaks {
+            table_md.push_str(&format!("{caption}\n"));
+            has_caption = true;
+        }
+    }
+    if preserve_breaks && has_caption {
+        // A caption is a separate Markdown paragraph, not the first table row.
+        table_md.push('\n');
     }
 
     let col_widths = compute_column_widths(&headers, &rows, num_columns);
 
     if !headers.is_empty() {
-        table_md.push_str(&format_row_padded(&headers, num_columns, &col_widths));
+        table_md.push_str(&format_row_padded(&headers, num_columns, &col_widths, preserve_breaks));
         table_md.push_str(&format_separator_padded(num_columns, &col_widths));
     }
     for row in rows {
-        table_md.push_str(&format_row_padded(&row, num_columns, &col_widths));
+        table_md.push_str(&format_row_padded(&row, num_columns, &col_widths, preserve_breaks));
     }
 
     table_md.push('\n');
@@ -247,20 +256,83 @@ fn extract_row_cells(
 }
 
 /// Normalize cell content for Markdown table representation
-fn normalize_cell_content(content: &str) -> String {
-    let content = content
-        .replace('\n', " ")
-        .replace('\r', "")
-        .replace('|', "&#124;");
+fn normalize_cell_content(content: &str, preserve_breaks: bool) -> String {
+    let content = if preserve_breaks && content.contains('\n') {
+        let flattened = collapse_cell_code_and_math(content);
+        flattened.lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect::<Vec<_>>()
+            .join("<br>")
+    } else {
+        content.replace('\n', " ").replace('\r', "")
+    };
+    let content = content.replace('|', "&#124;");
     content.trim_document_whitespace().to_string()
 }
 
-fn format_row_padded(row: &[String], num_columns: usize, col_widths: &[usize]) -> String {
+// Code fences and math remain a single line inside a Markdown table.
+// Inline math requires a non-whitespace opening/closing neighbor and a
+// closing dollar not followed by a digit; e.g. "$10\nChildren $5" is not math.
+fn collapse_cell_code_and_math(content: &str) -> String {
+    let mut output = String::with_capacity(content.len());
+    let mut rest = content;
+    while let Some(start) = rest.find(['`', '$']) {
+        output.push_str(&rest[..start]);
+        rest = &rest[start..];
+        let end = if let Some(inner) = rest.strip_prefix("```") {
+            inner.find("```").map(|end| end + 6)
+        } else if let Some(inner) = rest.strip_prefix("$$") {
+            inner.find("$$").map(|end| end + 4)
+        } else if let Some(inner) = rest.strip_prefix('$') {
+            inner.find('$').filter(|&end| {
+                end > 0
+                    && inner[..end].chars().next().is_some_and(|ch| !ch.is_whitespace())
+                    && inner[..end].chars().next_back().is_some_and(|ch| !ch.is_whitespace())
+                    && !inner[end + 1..].chars().next().is_some_and(|ch| ch.is_ascii_digit())
+            }).map(|end| end + 2)
+        } else {
+            None
+        };
+        if let Some(end) = end {
+            let segment = &rest[..end];
+            if segment.contains('\n') {
+                let mut lines = segment.split('\n').peekable();
+                if let Some(first) = lines.next() {
+                    output.push_str(first.trim_end());
+                }
+                while let Some(line) = lines.next() {
+                    output.push(' ');
+                    if lines.peek().is_none() {
+                        output.push_str(line.trim_start());
+                    } else {
+                        output.push_str(line.trim());
+                    }
+                }
+            } else {
+                output.push_str(segment);
+            }
+            rest = &rest[end..];
+        } else {
+            output.push_str(&rest[..1]);
+            rest = &rest[1..];
+        }
+    }
+    output.push_str(rest);
+    output
+}
+
+fn format_row_padded(
+    row: &[String],
+    num_columns: usize,
+    col_widths: &[usize],
+    preserve_breaks: bool,
+) -> String {
     let mut line = String::from("|");
     for (i, col_width) in col_widths.iter().enumerate().take(num_columns) {
         let cell = row
             .get(i)
-            .map(|s| normalize_cell_content(s))
+            .map(|s| normalize_cell_content(s, preserve_breaks))
             .unwrap_or_default();
         let pad = col_width.saturating_sub(cell.chars().count());
         line.push_str(&concat_strings!(" ", cell, " ".repeat(pad), " |"));
@@ -296,4 +368,25 @@ fn compute_column_widths(
         }
     }
     widths
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_cell_content;
+
+    #[test]
+    fn pure_table_cell_retains_breaks_except_code_and_math() {
+        assert_eq!(
+            normalize_cell_content("First\n\nSecond\nAdults $10\nChildren $5", true),
+            "First<br>Second<br>Adults $10<br>Children $5"
+        );
+        assert_eq!(
+            normalize_cell_content("```\nFCO\nCIA\n```\n$$a\nb$$\n$x\ny$", true),
+            "``` FCO CIA ```<br>$$a b$$<br>$x y$"
+        );
+        assert_eq!(
+            normalize_cell_content("A\nB", false),
+            "A B"
+        );
+    }
 }
