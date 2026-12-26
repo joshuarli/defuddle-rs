@@ -4,21 +4,12 @@ use rustc_hash::FxHashSet;
 fn decorative_symbol_permalink(
     doc: &Document, heading: NodeId, anchor: NodeId, notes: &crate::footnotes::NoteSources,
 ) -> bool {
-    if notes.named_ref_nodes.contains(&anchor) || !doc.tag_name_is(anchor, "a") {
+    if notes.named_ref_nodes.contains(&anchor) {
         return false;
     }
-    let Some(fragment) = doc.get_attr(anchor, "href").and_then(|href| href.strip_prefix('#')) else {
+    let Some(fragment) = crate::content_utils::plain_symbol_fragment(doc, anchor) else {
         return false;
     };
-    if fragment.is_empty()
-        || !matches!(doc.text_content(anchor).trim(), "#" | "¶" | "§" | "🔗")
-        || doc.children(anchor).iter().any(|&node| !doc.is_text(node) && !doc.is_comment(node))
-        || doc.attr_names(anchor).iter().any(|name| {
-            matches!(name.as_str(), "id" | "title" | "role" | "alt") || name.starts_with("aria-")
-        })
-    {
-        return false;
-    }
     if doc.get_attr(heading, "id") == Some(fragment) {
         return true;
     }
@@ -50,6 +41,14 @@ pub(crate) fn prepare_rich_headings(
 ) -> FxHashSet<NodeId> {
     let mut rich = FxHashSet::default();
     for heading in doc.query_selector_all_in_subtree(content, "h1,h2,h3,h4,h5,h6") {
+        // Ordinary headings may also contain the pinned donor's exact copy
+        // widget. Its own target, plain symbol and sole Copy link label are
+        // stronger evidence than the ambiguous "actions" class alone.
+        for child in doc.children(heading).to_vec() {
+            if crate::content_utils::copy_link_actions_widget(doc, heading, child) {
+                doc.remove(child);
+            }
+        }
         if !doc.query_selector_all_in_subtree(heading, "math").iter()
             .any(|&math| crate::footnotes::has_inline_mathml_tex(doc, math))
             && !notes.has_named_ref_in(doc, heading)

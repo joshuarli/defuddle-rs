@@ -1846,6 +1846,46 @@ fn remove_cookie_consent(doc: &mut Document, content_id: NodeId) {
 }
 
 /// Remove trailing CTA / appendix sections: thin heading-introduced blocks at end.
+fn trailing_link_count(doc: &Document, node: NodeId) -> usize {
+    let links = doc.query_selector_all_in_subtree(node, "a");
+    // A verified plain symbol pointing to this direct heading's own ID is
+    // not affirmative evidence of a linked CTA. Count all other links.
+    if doc.tag_name_is_any(node, &["h2", "h3", "h4", "h5", "h6"])
+        && let Some(id) = doc.get_attr(node, "id")
+    {
+        return links.iter().filter(|&&anchor| {
+            crate::content_utils::plain_symbol_fragment(doc, anchor) != Some(id)
+        }).count();
+    }
+    links.len()
+}
+
+fn trailing_heading_text(doc: &Document, heading: NodeId) -> String {
+    // Read the same effective heading label as link evidence: exclude
+    // corroborated self-symbol anchors and exact Copy link widgets without
+    // mutating the DOM or dropping any labeled/other-target real link.
+    let Some(id) = doc.get_attr(heading, "id") else {
+        return doc.text_content(heading);
+    };
+    fn append(doc: &Document, node: NodeId, heading: NodeId, id: &str, out: &mut String) {
+        if node != heading && (crate::content_utils::plain_symbol_fragment(doc, node) == Some(id)
+            || crate::content_utils::copy_link_actions_widget(doc, heading, node))
+        {
+            return;
+        }
+        if let Some(text) = doc.text_node_value(node) {
+            out.push_str(text);
+        } else {
+            for &child in doc.children(node) {
+                append(doc, child, heading, id, out);
+            }
+        }
+    }
+    let mut text = String::new();
+    append(doc, heading, heading, id, &mut text);
+    text
+}
+
 fn remove_trailing_cta_sections(doc: &mut Document, content_id: NodeId) {
     if !doc
         .query_selector_all_in_subtree(content_id, ".author-bio")
@@ -1894,7 +1934,7 @@ fn remove_trailing_cta_sections(doc: &mut Document, content_id: NodeId) {
         }
 
         // Check if this element is link-dense (related posts section)
-        let links = doc.query_selector_all_in_subtree(child, "a").len();
+        let links = trailing_link_count(doc, child);
         let link_dense = links > 0 && words > 0 && (links as f64) > (words as f64) * 0.3;
 
         // Link-dense elements with no heading are likely related posts
@@ -1933,15 +1973,44 @@ fn remove_trailing_cta_sections(doc: &mut Document, content_id: NodeId) {
                     .eq_ignore_ascii_case("conclusion")
         });
         let has_cta = trailing_ids.iter().any(|&id| {
-            let text = doc.text_content(id).trim().to_string();
-            is_cta_heading(&text) || is_appendix_heading(&text)
+            let direct_heading = doc.tag_name_is_any(id, &["h2", "h3", "h4", "h5", "h6"]);
+            let text = if direct_heading { trailing_heading_text(doc, id) } else { doc.text_content(id) };
+            let text = text.trim();
+            is_cta_heading(text) || is_appendix_heading(text)
+                || ((direct_heading || is_heading_tag(doc, id)) && (related_heading_pattern(text)
+                    || matches!(text.to_ascii_lowercase().as_str(),
+                        "comments" | "leave a comment" | "newsletter" | "newsletters" | "email newsletter")))
         });
         let is_link_dense = trailing_ids.iter().any(|&id| {
-            let links = doc.query_selector_all_in_subtree(id, "a").len();
+            let links = trailing_link_count(doc, id);
             let words = doc.text_content(id).split_whitespace().count();
             links > 0 && (links as f64) > (words as f64) * 0.3
         });
-        if !has_conclusion && (has_heading || has_cta || is_link_dense) {
+        // A short, directly authored section is not a CTA merely because it
+        // has a heading. Keep affirmative CTA/appendix/related/link-density
+        // evidence authoritative, and leave the old wrapper heuristic intact.
+        let plain_section = has_heading && {
+            let mut saw_paragraph = false;
+            let mut saw_heading = false;
+            let plain = trailing_ids.iter().all(|&id| {
+                if doc.is_text(id) {
+                    return doc.text_content(id).trim().is_empty();
+                }
+                if doc.is_comment(id) { return true; }
+                if doc.tag_name_is(id, "p") && !doc.text_content(id).trim().is_empty() {
+                    saw_paragraph = true;
+                    return true;
+                }
+                if doc.tag_name_is_any(id, &["h2", "h3", "h4", "h5", "h6"]) && saw_paragraph {
+                    saw_heading = true;
+                    saw_paragraph = false;
+                    return true;
+                }
+                false
+            });
+            plain && saw_heading
+        };
+        if !has_conclusion && ((has_heading && !plain_section) || has_cta || is_link_dense) {
             for id in trailing_ids {
                 doc.remove(id);
             }
@@ -2024,6 +2093,48 @@ mod tests {
         remove_by_selector, remove_content_patterns,
     };
     use crate::dom::Document;
+
+    #[test]
+    fn trailing_cta_does_not_drop_pinned_ordinary_limitations() {
+        let html = include_str!("../tests/fixtures/upstream-headings/headings--inline-content.html");
+        let mut doc = Document::parse(html);
+        let root = doc.query_selector_all("article")[0];
+        assert!(doc.text_content(root).contains("The comparison does not account for differences between instruments."));
+        super::remove_trailing_cta_sections(&mut doc, root);
+        assert!(doc.text_content(root).contains("The comparison does not account for differences between instruments."), "{}", doc.outer_html(root));
+    }
+
+    #[test]
+    fn trailing_cta_retains_affirmative_signals_and_unknown_wrappers() {
+        let prose = "The article describes experiments with careful observation, measurements, and a substantial explanation of the procedure followed by readers. ".repeat(14);
+        let cases = [
+            ("<h2 id=\"share\"><a href=\"#share\">#</a>Share this article</h2><p>Decorated positive CTA.</p>", "Decorated positive CTA.", false),
+            ("<h4 id=\"comments\">Comments<a href=\"#comments\">¶</a></h4><p>Decorated comment tail.</p>", "Decorated comment tail.", false),
+            ("<h4>Related posts</h4><p>Higher level related tail.</p>", "Higher level related tail.", false),
+            ("<h4>Newsletter</h4><p>Higher level newsletter tail.</p>", "Higher level newsletter tail.", false),
+            ("<h2 id=\"appendix\">Appendix <a href=\"#appendix\">#</a></h2><p>Decorated appendix tail.</p>", "Decorated appendix tail.", false),
+            ("<h4 id=\"related\">Related posts <div class=\"actions\"><a href=\"#related\">#</a><span>Copy link</span></div></h4><p>Proven action widget tail.</p>", "Proven action widget tail.", false),
+            ("<h2>Discussion</h2><p>Actual brief final analysis.</p>", "Actual brief final analysis.", true),
+            ("<h2>Comments</h2><p>No comments yet.</p>", "No comments yet.", false),
+            ("<h2>Newsletter</h2><p>Weekly news in your inbox.</p>", "Weekly news in your inbox.", false),
+            ("<h2>Related posts</h2><p>Other stories are available.</p>", "Other stories are available.", false),
+            ("<h2>Share this article</h2><p>Tell your friends about it.</p>", "Tell your friends about it.", false),
+            ("<h2>Appendix</h2><p>Incumbent appendix handling.</p>", "Incumbent appendix handling.", false),
+            ("<h2>Other material</h2><p><a href=\"/one\">One</a> <a href=\"/two\">Two</a></p>", "href=\"/one\"", false),
+            ("<h2 id=\"other\">Material <a href=\"#other\" aria-label=\"Meaningful label\">¶</a></h2><p>Actual linked heading body.</p>", "Actual linked heading body.", false),
+            ("<h2 id=\"other\">Material <a href=\"#destination\">¶</a></h2><p>Actual cross target body.</p>", "Actual cross target body.", false),
+            ("<div class=\"recommendations\"><h2>Unclassified wrapper</h2><p>Unknown wrapper body.</p></div>", "Unknown wrapper body.", false),
+        ];
+        for (tail, marker, retained) in cases {
+            let html = format!("<article><p>{prose}</p>{tail}</article>");
+            let mut doc = Document::parse(&html);
+            let root = doc.query_selector_all("article")[0];
+            super::remove_trailing_cta_sections(&mut doc, root);
+            let output = doc.outer_html(root);
+            assert_eq!(output.contains(marker), retained, "{output}");
+            assert!(output.contains("substantial explanation"), "{output}");
+        }
+    }
 
     #[test]
     fn table_cell_anchor_list_is_not_page_navigation() {
