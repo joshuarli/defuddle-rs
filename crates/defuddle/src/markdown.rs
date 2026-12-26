@@ -2071,6 +2071,24 @@ mod tests {
     }
 
     #[test]
+    fn malformed_leading_list_has_no_parent_item_or_invented_number() {
+        for start in [98, 100] {
+            let html = format!("<p>Before</p><ol start='{start}'><ul><li>First authored</li><li>Second authored</li></ul><li>Numbered</li></ol><p>After</p>");
+            assert_eq!(html_to_markdown(&html), format!("Before\n\n- First authored\n- Second authored\n{start}. Numbered\n\nAfter"));
+        }
+        let html = "<ul><ol start='7'><li>First authored</li><li>Second authored</li></ol><li>Bullet</li></ul>";
+        assert_eq!(html_to_markdown(html), "7. First authored\n8. Second authored\n- Bullet");
+    }
+
+    #[test]
+    fn ordinary_fence_and_nested_quote_keep_literal_content() {
+        let top = "<p>Top</p><pre><code class='language-text'>one\n\n| literal | &lt;br&gt; |\n# **heading**\ntwo</code></pre><p>After</p>";
+        assert_eq!(html_to_markdown(top), "Top\n\n```text\none\n\n| literal | <br> |\n# **heading**\ntwo\n```\n\nAfter");
+        let quote = "<ul><li><p>Item</p><blockquote><p>Literal &lt;br&gt; and <em>quoted</em></p><p>Another quote</p></blockquote><p>After quote</p></li><li>Next</li></ul>";
+        assert_eq!(html_to_markdown(quote), "- Item\n\n\t> Literal \\<br> and *quoted*\n\t> \n\t> Another quote\n\n\tAfter quote\n- Next");
+    }
+
+    #[test]
     fn nested_fenced_code_keeps_literal_layout_and_longer_fence() {
         let markdown = "- Item\n\n\t````text\n\t```\n\t| Literal | <br> |\n\t# **heading**\n\t- **inside**and\n\t````\n\n\tAfter **bold**and\n- Next\n\nOrdinary prose";
         let md = postprocess_markdown(markdown);

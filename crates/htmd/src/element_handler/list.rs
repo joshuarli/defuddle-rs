@@ -1,4 +1,5 @@
 use markup5ever_rcdom::NodeData;
+use std::rc::Rc;
 
 use crate::{
     Element,
@@ -68,7 +69,13 @@ pub(super) fn list_handler(handlers: &dyn Handlers, element: Element) -> Option<
     } else if uses_tab_indentation(handlers.options()) && matches!(parent_tag, Some("ul" | "ol")) {
         // Invalid but common HTML puts the nested list directly in its parent.
         // Ordered parents add the actual preceding marker's indent below.
-        let prefix = if parent_tag == Some("ul") { "\t" } else { "" };
+        let has_preceding_item = parent_tag == Some("ul")
+            && parent.as_ref().is_some_and(|parent| {
+                parent.children.borrow().iter()
+                    .take_while(|sibling| !Rc::ptr_eq(sibling, element.node))
+                    .any(|sibling| get_node_tag_name(sibling) == Some("li"))
+            });
+        let prefix = if has_preceding_item { "\t" } else { "" };
         let nested = indent_text_except_first_line_with(trimmed, prefix, true);
         Some(concat_strings!("\n", prefix, nested, "\n").into())
     } else {
@@ -136,7 +143,10 @@ fn get_ol_content(handlers: &dyn Handlers, element: &Element) -> (String, bool) 
                     curr_li_idx,
                     highest_index,
                 )
-            } else if content.is_nested_list && uses_tab_indentation(handlers.options()) {
+            } else if content.is_nested_list
+                && uses_tab_indentation(handlers.options())
+                && curr_li_idx >= start_idx
+            {
                 let prefix = tab_indent(curr_li_idx.to_string().len() + 1 + usize::from(handlers.options().ol_number_spacing));
                 let text = content.text.trim_matches('\n');
                 let nested = indent_text_except_first_line_with(text, &prefix, true);
