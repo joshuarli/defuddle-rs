@@ -1,9 +1,13 @@
 use crate::dom::{Document, NodeId};
 
-pub(crate) fn move_inline_whitespace(doc: &mut Document, content_id: NodeId) {
+pub(crate) fn move_inline_whitespace(doc: &mut Document, content_id: NodeId, generated_code: &rustc_hash::FxHashSet<NodeId>) {
     let inline = doc
         .query_selector_all_in_subtree(content_id, "code,em,strong,a,mark,s,del");
     for id in inline {
+        // Explicit row-based source has meaningful boundary whitespace,
+        // not inline spaces to move to neighboring prose. Only actual
+        // generated NodeIds are exempt, never user-authored attributes.
+        if generated_code.contains(&id) { continue; }
         let Some(parent) = doc.parent(id) else {
             continue;
         };

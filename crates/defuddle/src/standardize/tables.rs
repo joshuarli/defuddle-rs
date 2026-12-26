@@ -1,5 +1,6 @@
 use crate::dom::{Document, NodeId};
 use crate::extraction_selectors::BLOCK_LEVEL_ELEMENTS;
+use rustc_hash::FxHashSet;
 
 fn has_class(doc: &Document, node: NodeId, class: &str) -> bool {
     doc.get_attr(node, "class")
@@ -35,6 +36,79 @@ fn sole_child(doc: &Document, parent: NodeId, tag: &str) -> Option<NodeId> {
         [node] if doc.tag_name_is(*node, tag) => Some(*node),
         _ => None,
     }
+}
+
+fn highlighted_code_source(doc: &Document, table: NodeId) -> Option<(String, String)> {
+    // Explicitly marked code viewer: precisely one text-only source cell per
+    // row. Never infer code from a table's textual content or numeric cells.
+    let language = doc.get_attr(table, "data-language")?;
+    if !doc.get_attr(table, "class").is_some_and(|value| {
+        value.split_whitespace().eq(std::iter::once("highlight"))
+    })
+        || language.is_empty()
+        || !language.bytes().all(|byte| byte.is_ascii_alphanumeric()
+            || matches!(byte, b'_' | b'-' | b'+' | b'#' | b'.'))
+        || !doc.attr_names(table).iter().all(|name| {
+            matches!(name.as_str(), "class" | "data-language")
+        })
+    {
+        return None;
+    }
+    let body = sole_child(doc, table, "tbody")?;
+    // Unlike the later Chroma pass, this runs before hidden-content cleanup.
+    // Do not erase any row/wrapper attribute (style and class can hide text).
+    if !doc.attr_names(body).is_empty() {
+        return None;
+    }
+    let rows = element_children(doc, body)?;
+    let mut source = String::new();
+    for row in rows {
+        if !doc.tag_name_is(row, "tr") || !doc.attr_names(row).is_empty() {
+            return None;
+        }
+        let cell = sole_child(doc, row, "td")?;
+        if !doc.attr_names(cell).is_empty() {
+            return None;
+        }
+        // Preserve decoded text exactly, including indentation, trailing
+        // spaces, tabs, non-breaking spaces, and empty source lines. The
+        // per-row newline is the only introduced byte; a cell carrying
+        // nested authored markup or multiple lines is ambiguous.
+        for &child in doc.children(cell) {
+            let text = doc.text_node_value(child)?;
+            if text.contains(['\r', '\n']) {
+                return None;
+            }
+            source.push_str(text);
+        }
+        source.push('\n');
+    }
+    (!source.trim().is_empty()).then(|| (language.to_owned(), source))
+}
+
+/// This must run before generic prose cleanup, because a code-viewer table
+/// does not yet have pre/code ancestry to protect literal source bytes.
+pub(crate) fn unwrap_highlight_code_tables(doc: &mut Document, content: NodeId) -> (NodeId, FxHashSet<NodeId>) {
+    let mut content_root = content;
+    let mut generated_code = FxHashSet::default();
+    for table in doc.query_selector_all_in_subtree(content, "table.highlight[data-language]") {
+        let Some((language, source)) = highlighted_code_source(doc, table) else { continue };
+        let Some(parent) = doc.parent(table) else { continue };
+        // The selected content can itself be a table. Retain a container so
+        // the normal article-inner-HTML Markdown path includes the pre tag.
+        let replacement = if table == content {
+            let wrapper = doc.create_element(parent, "div", &[]);
+            content_root = wrapper;
+            wrapper
+        } else { parent };
+        let pre = doc.create_element(replacement, "pre", &[]);
+        let class = format!("language-{language}");
+        let code = doc.create_element(pre, "code", &[("class", &class)]);
+        doc.append_text(code, &source);
+        generated_code.insert(code);
+        doc.replace_with_node(table, if table == content { replacement } else { pre });
+    }
+    (content_root, generated_code)
 }
 
 fn chroma_pre_code(doc: &Document, cell: NodeId) -> Option<(NodeId, NodeId)> {

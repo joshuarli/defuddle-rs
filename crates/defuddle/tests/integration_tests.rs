@@ -2078,3 +2078,129 @@ fn heading_copy_link_widget_removal_requires_exact_decoration() {
         assert!(result.content.contains("id=\"section\"") && result.content.contains("Authored body."), "{}", result.content);
     }
 }
+
+#[test]
+fn upstream_highlight_table_preserves_complete_source() {
+    let html = include_str!("fixtures/upstream-highlight-table/codeblocks--highlight-table.html");
+    let expected = include_str!("fixtures/upstream-highlight-table/codeblocks--highlight-table.md")
+        .split_once("\n```\n\n").unwrap().1.trim_end();
+    let opts = defuddle::DefuddleOptions {
+        url: Some("https://example.com/code".into()),
+        separate_markdown: true,
+        ..Default::default()
+    };
+    let result = defuddle::parse_html(html, opts.clone()).expect("highlighted code table parses");
+    assert_eq!(result.content_markdown.as_deref().unwrap(), expected, "{}", result.content);
+    assert!(!result.content.contains("<table") && result.content.contains("<pre><code class=\"language-js\">"), "{}", result.content);
+    let raw = defuddle::parse_html(html, defuddle::DefuddleOptions { standardize: Some(false), ..opts }).expect("raw code table parses");
+    assert!(raw.content.contains("<table"), "{}", raw.content);
+}
+
+#[test]
+fn highlight_table_source_rows_preserve_large_exact_source_and_fence() {
+    let mut html = String::from(r#"<article><p>Before.</p><table class="highlight" data-language="js"><tbody>"#);
+    let mut source = String::new();
+    for index in 0..4096 {
+        let line = match index {
+            0 | 4 | 4095 => String::new(),
+            1 => "    const value = \"[literal](https://example.org/path)\";  ".to_owned(),
+            2 => "Comments".to_owned(),
+            3 => "\tconst label = \"a\u{a0}b & <c>\";\t".to_owned(),
+            5 => "```".to_owned(),
+            _ => format!("    const value{index} = {index};  "),
+        };
+        html.push_str("<tr><td>");
+        html.push_str(&line.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;"));
+        html.push_str("</td></tr>\n");
+        source.push_str(&line);
+        source.push('\n');
+    }
+    html.push_str("</tbody></table><p>After.</p></article>");
+    let result = defuddle::parse_html(&html, defuddle::DefuddleOptions {
+        content_selector: Some("article".into()),
+        separate_markdown: true,
+        ..Default::default()
+    }).expect("large highlighted code table parses");
+    let md = result.content_markdown.as_deref().unwrap();
+    let expected = format!("Before.\n\n````js\n{source}````\n\nAfter.");
+    assert_eq!(md.len(), expected.len(), "source bytes differ; actual prefix {:?}, expected prefix {:?}; actual suffix {:?}, expected suffix {:?}",
+        md.chars().take(200).collect::<String>(), expected.chars().take(200).collect::<String>(),
+        md.chars().rev().take(100).collect::<Vec<_>>().into_iter().rev().collect::<String>(),
+        expected.chars().rev().take(100).collect::<Vec<_>>().into_iter().rev().collect::<String>());
+    assert_eq!(md, expected, "line/fence/source mismatch");
+    assert!(!result.content.contains("<table"), "highlight table survived");
+    let escaped = source.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    assert!(result.content.contains(&format!("<pre><code class=\"language-js\">{escaped}</code></pre>")), "decoded source HTML differs");
+}
+
+#[test]
+fn highlight_table_refuses_ambiguous_tables_and_authored_metadata() {
+    let template = r#"<article><p>Before.</p><table class="highlight" data-language="js"><tbody><tr><td>first</td></tr><tr><td>second</td></tr></tbody></table><p>After.</p></article>"#;
+    let cases = [
+        template.replace("class=\"highlight\" ", ""),
+        template.replace(" data-language=\"js\"", ""),
+        template.replace("data-language=\"js\"", "data-language=\"js invalid\""),
+        template.replace("data-language=\"js\"", "data-language=\"```js\""),
+        template.replace("data-language=\"js\"", "data-language=\"js\" title=\"Authored table\""),
+        template.replace("data-language=\"js\"", "data-language=\"js\" id=\"authored-table\""),
+        template.replace("<tbody>", "<caption>Authored caption</caption><tbody>"),
+        template.replace("<tr><td>first", "<tr><td>1</td><td>first"),
+        template.replace("<td>first</td>", "<th>first</th>"),
+        template.replace("<td>first", "<td aria-label=\"Meaningful source metadata\">first"),
+        template.replace("<td>first", "<td colspan=\"2\">first"),
+        template.replace("</tr><tr>", "</tr></tbody><tbody><tr>"),
+        template.replace("<td>first</td>", "<td><a href=\"https://example.org/first\">first</a></td>"),
+        template.replace("<td>first</td>", "<td><span>first</span></td>"),
+        template.replace("<td>first</td>", "<td>first\ncontinued</td>"),
+    ];
+    for html in cases {
+        let result = defuddle::parse_html(&html, defuddle::DefuddleOptions {
+            content_selector: Some("article".into()), separate_markdown: true,
+            ..Default::default()
+        }).expect("ambiguous table parses");
+        assert!(result.content.contains("<table") && result.content.contains("first") && result.content.contains("second"), "{}", result.content);
+    }
+}
+
+#[test]
+fn highlight_table_selected_root_and_ordinary_pre_boundaries() {
+    let html = r#"<article><p>Before.</p><table class="highlight" data-language="c++"><tbody><tr><td>  first </td></tr><tr><td></td></tr></tbody></table><pre><code class="language-js" data-generated-code="true">
+    old
+
+</code></pre><p>After.</p></article>"#;
+    let opts = defuddle::DefuddleOptions {
+        content_selector: Some("article".into()), separate_markdown: true, ..Default::default()
+    };
+    let result = defuddle::parse_html(html, opts.clone()).expect("mixed generated and ordinary code");
+    let md = result.content_markdown.as_deref().unwrap();
+    assert!(md.contains("```c++\n  first \n\n```") && md.contains("```js\nold\n```"), "{md}");
+    assert!(result.content.contains("<pre><code class=\"language-c++\">  first \n\n</code></pre>"), "{}", result.content);
+    let selected = defuddle::parse_html(html, defuddle::DefuddleOptions {
+        content_selector: Some("table.highlight".into()), ..opts
+    }).expect("explicit selected table root");
+    assert_eq!(selected.content_markdown.as_deref().unwrap(), "```c++\n  first \n\n```", "{}", selected.content);
+    assert!(selected.content.contains("<pre><code class=\"language-c++\">  first \n\n</code></pre>"), "{}", selected.content);
+}
+
+#[test]
+fn highlight_table_does_not_expose_hidden_or_authored_row_content() {
+    let cases = [
+        r#"<table class="highlight" data-language="js"><tbody><tr><td>first</td></tr><tr style="display:none"><td>Hidden source</td></tr><tr><td>second</td></tr></tbody></table>"#,
+        r#"<table class="highlight" data-language="js"><tbody><tr><td>first</td></tr><tr><td class="hidden">Hidden source</td></tr><tr><td>second</td></tr></tbody></table>"#,
+        r#"<table class="highlight hidden" data-language="js"><tbody><tr><td>Hidden source</td></tr><tr><td>second</td></tr></tbody></table>"#,
+        r#"<table class="highlight" data-language="js"><tbody class="invisible"><tr><td>Hidden source</td></tr><tr><td>second</td></tr></tbody></table>"#,
+        r#"<table class="highlight" data-language="js" style="visibility:hidden"><tbody><tr><td>Hidden source</td></tr><tr><td>second</td></tr></tbody></table>"#,
+    ];
+    // Use substantial real article prose so the incumbent short-content
+    // retry does not intentionally disable the hidden-element filter.
+    let prose = "This article describes the implementation and the source listings with enough context for readers to follow the author and understand the results. ".repeat(14);
+    for table in cases {
+        let html = format!("<article><p>{prose}</p>{table}<p>After.</p></article>");
+        let result = defuddle::parse_html(&html, defuddle::DefuddleOptions {
+            content_selector: Some("article".into()),
+            separate_markdown: true,
+            ..Default::default()
+        }).expect("hidden table control parses");
+        assert!(!result.content.contains("Hidden source") && !result.content_markdown.as_deref().unwrap().contains("Hidden source"), "{}", result.content);
+    }
+}
