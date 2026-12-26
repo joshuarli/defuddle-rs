@@ -6,6 +6,14 @@ fn has_class(doc: &Document, node: NodeId, class: &str) -> bool {
         .is_some_and(|value| value.split_whitespace().any(|token| token == class))
 }
 
+fn only_generator_attributes(doc: &Document, node: NodeId) -> bool {
+    // Discard only wrappers/gutters carrying presentation attributes. A
+    // title, accessible label, authored ID or other metadata is not gutter.
+    doc.attr_names(node)
+        .iter()
+        .all(|name| matches!(name.as_str(), "class" | "style" | "tabindex"))
+}
+
 // Only discard formatting whitespace/comments when checking the generator's
 // structure. Any other authored content makes the table ineligible.
 fn element_children(doc: &Document, parent: NodeId) -> Option<Vec<NodeId>> {
@@ -30,7 +38,10 @@ fn sole_child(doc: &Document, parent: NodeId, tag: &str) -> Option<NodeId> {
 }
 
 fn chroma_pre_code(doc: &Document, cell: NodeId) -> Option<(NodeId, NodeId)> {
-    if !doc.tag_name_is(cell, "td") || !has_class(doc, cell, "lntd") {
+    if !doc.tag_name_is(cell, "td")
+        || !has_class(doc, cell, "lntd")
+        || !only_generator_attributes(doc, cell)
+    {
         return None;
     }
     let pre = sole_child(doc, cell, "pre")?;
@@ -46,6 +57,7 @@ fn chroma_gutter_count(doc: &Document, code: NodeId) -> Option<usize> {
     for &span in &spans {
         if !doc.tag_name_is(span, "span")
             || !has_class(doc, span, "lnt")
+            || !only_generator_attributes(doc, span)
             || doc
                 .children(span)
                 .iter()
@@ -53,7 +65,12 @@ fn chroma_gutter_count(doc: &Document, code: NodeId) -> Option<usize> {
         {
             return None;
         }
-        let number = doc.text_content(span).trim().parse::<usize>().ok()?;
+        let text = doc.text_content(span);
+        let digits = text.strip_suffix('\n')?.trim_matches([' ', '\t']);
+        if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        let number = digits.parse::<usize>().ok()?;
         if previous.is_some_and(|last| last.checked_add(1) != Some(number)) {
             return None;
         }
@@ -68,18 +85,41 @@ fn chroma_code_pre(doc: &Document, table: NodeId) -> Option<NodeId> {
     if !doc
         .parent(table)
         .is_some_and(|parent| doc.closest(parent, ".chroma").is_some())
+        || !only_generator_attributes(doc, table)
     {
         return None;
     }
     let row = sole_child(doc, table, "tr").or_else(|| {
-        sole_child(doc, table, "tbody").and_then(|body| sole_child(doc, body, "tr"))
+        sole_child(doc, table, "tbody")
+            .filter(|&body| only_generator_attributes(doc, body))
+            .and_then(|body| sole_child(doc, body, "tr"))
     })?;
+    if !only_generator_attributes(doc, row) {
+        return None;
+    }
     let cells = element_children(doc, row)?;
     let [gutter, source] = cells.as_slice() else { return None };
-    let (_, numbers) = chroma_pre_code(doc, *gutter)?;
+    let (gutter_pre, numbers) = chroma_pre_code(doc, *gutter)?;
+    if !only_generator_attributes(doc, gutter_pre)
+        || !only_generator_attributes(doc, numbers)
+    {
+        return None;
+    }
     let (pre, code) = chroma_pre_code(doc, *source)?;
+    let lines = element_children(doc, code)?;
+    if lines.is_empty()
+        || lines.iter().any(|&line| {
+            !doc.tag_name_is(line, "span")
+                || !has_class(doc, line, "line")
+                || !doc.text_content(line).strip_suffix('\n')
+                    .is_some_and(|body| !body.contains('\n'))
+        })
+    {
+        return None;
+    }
     let source_text = doc.text_content(code);
     if source_text.trim().is_empty()
+        || lines.len() != source_text.lines().count()
         || chroma_gutter_count(doc, numbers)? != source_text.lines().count()
         || doc
             .query_selector_all_in_subtree(code, "*")

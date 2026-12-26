@@ -1871,3 +1871,35 @@ second</code></pre></td></tr></table></div>"#, false),
         }
     }
 }
+
+#[test]
+fn chroma_does_not_discard_authored_gutter_or_wrapper_metadata() {
+    let template = r#"<article><p>Before.</p><div class="chroma"><table class="lntable"><tr><td class="lntd"><pre class="chroma"><code><span class="lnt">1
+</span><span class="lnt">2
+</span></code></pre></td><td class="lntd"><pre class="chroma"><code class="language-rust"><span class="line">first
+</span><span class="line">second
+</span></code></pre></td></tr></table></div><p>After.</p></article>"#;
+    let positive = defuddle::parse_html(template, defuddle::DefuddleOptions {
+        content_selector: Some("article".into()),
+        separate_markdown: true,
+        ..Default::default()
+    }).expect("genuine generator table parses");
+    assert!(!positive.content.contains("<table"), "{}", positive.content);
+    let cases = [
+        (template.replacen(r#""lnt">1"#, r#""lnt">+1"#, 1), "+1"),
+        (template.replacen(r#""lnt">1"#, r#""lnt">1&nbsp;"#, 1), "1"),
+        (template.replacen(r#"class="lnt">1"#, r#"class="lnt" title="Authored gutter">1"#, 1), "Authored gutter"),
+        (template.replacen(r#"class="lntable""#, r#"class="lntable" aria-label="Authored table""#, 1), "Authored table"),
+        (template.replacen(r#"class="lntd""#, r#"class="lntd" id="authored-gutter""#, 1), "authored-gutter"),
+        (template.replacen("1\n</span>", "1</span>", 1), "first"),
+        (template.replace(r#"<span class="line">"#, "<span>"), "second"),
+    ];
+    for (html, retained) in cases {
+        let result = defuddle::parse_html(&html, defuddle::DefuddleOptions {
+            content_selector: Some("article".into()),
+            separate_markdown: true,
+            ..Default::default()
+        }).expect("authored table parses");
+        assert!(result.content.contains("<table") && result.content.contains(retained), "{}", result.content);
+    }
+}
