@@ -26,7 +26,7 @@ use images::{
     dedup_images, normalize_srcset_attributes, recover_lazy_images, recover_noscript_images,
     remove_base64_placeholder_images, remove_empty_video_elements,
 };
-use tables::{normalize_data_tables, unwrap_layout_tables};
+use tables::{normalize_data_tables, unwrap_chroma_line_number_tables, unwrap_layout_tables};
 use whitespace::{move_inline_whitespace, remove_html_comments, standardize_spaces};
 
 pub(crate) fn standardize_content(
@@ -46,6 +46,7 @@ pub(crate) fn standardize_content(
     standardize_preformatted_elements(doc, content_id);
     remove_html_comments(doc, content_id);
     standardize_headings(doc, content_id, metadata_title);
+    unwrap_chroma_line_number_tables(doc, content_id);
     unwrap_layout_tables(doc, content_id);
     normalize_data_tables(doc, content_id);
     standardize_element_roles(doc, content_id);

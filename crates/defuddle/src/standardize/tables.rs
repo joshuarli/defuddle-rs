@@ -1,6 +1,106 @@
 use crate::dom::{Document, NodeId};
 use crate::extraction_selectors::BLOCK_LEVEL_ELEMENTS;
 
+fn has_class(doc: &Document, node: NodeId, class: &str) -> bool {
+    doc.get_attr(node, "class")
+        .is_some_and(|value| value.split_whitespace().any(|token| token == class))
+}
+
+// Only discard formatting whitespace/comments when checking the generator's
+// structure. Any other authored content makes the table ineligible.
+fn element_children(doc: &Document, parent: NodeId) -> Option<Vec<NodeId>> {
+    let mut elements = Vec::new();
+    for &node in doc.children(parent) {
+        if doc.is_element(node) {
+            elements.push(node);
+        } else if !doc.is_comment(node)
+            && !doc.text_node_value(node).is_some_and(|text| text.trim().is_empty())
+        {
+            return None;
+        }
+    }
+    Some(elements)
+}
+
+fn sole_child(doc: &Document, parent: NodeId, tag: &str) -> Option<NodeId> {
+    match element_children(doc, parent)?.as_slice() {
+        [node] if doc.tag_name_is(*node, tag) => Some(*node),
+        _ => None,
+    }
+}
+
+fn chroma_pre_code(doc: &Document, cell: NodeId) -> Option<(NodeId, NodeId)> {
+    if !doc.tag_name_is(cell, "td") || !has_class(doc, cell, "lntd") {
+        return None;
+    }
+    let pre = sole_child(doc, cell, "pre")?;
+    if !has_class(doc, pre, "chroma") {
+        return None;
+    }
+    Some((pre, sole_child(doc, pre, "code")?))
+}
+
+fn chroma_gutter_count(doc: &Document, code: NodeId) -> Option<usize> {
+    let spans = element_children(doc, code)?;
+    let mut previous: Option<usize> = None;
+    for &span in &spans {
+        if !doc.tag_name_is(span, "span")
+            || !has_class(doc, span, "lnt")
+            || doc
+                .children(span)
+                .iter()
+                .any(|&node| !doc.is_text(node) && !doc.is_comment(node))
+        {
+            return None;
+        }
+        let number = doc.text_content(span).trim().parse::<usize>().ok()?;
+        if previous.is_some_and(|last| last.checked_add(1) != Some(number)) {
+            return None;
+        }
+        previous = Some(number);
+    }
+    (!spans.is_empty()).then_some(spans.len())
+}
+
+fn chroma_code_pre(doc: &Document, table: NodeId) -> Option<NodeId> {
+    // Hugo/Chroma's line-number table is one row with precisely two pre/code
+    // columns under .chroma. Do not guess based on a numeric data column.
+    if !doc
+        .parent(table)
+        .is_some_and(|parent| doc.closest(parent, ".chroma").is_some())
+    {
+        return None;
+    }
+    let row = sole_child(doc, table, "tr").or_else(|| {
+        sole_child(doc, table, "tbody").and_then(|body| sole_child(doc, body, "tr"))
+    })?;
+    let cells = element_children(doc, row)?;
+    let [gutter, source] = cells.as_slice() else { return None };
+    let (_, numbers) = chroma_pre_code(doc, *gutter)?;
+    let (pre, code) = chroma_pre_code(doc, *source)?;
+    let source_text = doc.text_content(code);
+    if source_text.trim().is_empty()
+        || chroma_gutter_count(doc, numbers)? != source_text.lines().count()
+        || doc
+            .query_selector_all_in_subtree(code, "*")
+            .iter()
+            .any(|&node| node != code && !doc.tag_name_is(node, "span"))
+    {
+        return None;
+    }
+    Some(pre)
+}
+
+pub(crate) fn unwrap_chroma_line_number_tables(doc: &mut Document, content_id: NodeId) {
+    for table in doc.query_selector_all_in_subtree(content_id, "table.lntable") {
+        if let Some(pre) = chroma_code_pre(doc, table) {
+            // Reuse the original pre/code node, including language, highlighted
+            // spans, indentation and line breaks; only discard verified gutter.
+            doc.replace_with_node(table, pre);
+        }
+    }
+}
+
 pub(crate) fn normalize_data_tables(doc: &mut Document, content_id: NodeId) {
     for table_id in doc.query_selector_all_in_subtree(content_id, "table") {
         if !doc.query_selector_all_in_subtree(table_id, "th").is_empty() {
