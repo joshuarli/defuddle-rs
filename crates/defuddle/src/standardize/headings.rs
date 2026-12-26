@@ -1,34 +1,6 @@
 use crate::dom::{Document, NodeId};
 use rustc_hash::FxHashSet;
 
-fn copy_link_actions_widget(doc: &Document, heading: NodeId, widget: NodeId) -> bool {
-    let Some(id) = doc.get_attr(heading, "id") else { return false };
-    if !doc.tag_name_is(widget, "div")
-        || !doc.get_attr(widget, "class").is_some_and(|value| value.split_whitespace().any(|token| token == "actions"))
-        || doc.attr_names(widget).iter().any(|name| !matches!(name.as_str(), "class" | "style"))
-    {
-        return false;
-    }
-    let mut anchor_seen = false;
-    let mut label = String::new();
-    for &node in doc.children(widget) {
-        if doc.is_comment(node) { continue; }
-        if doc.is_text(node) {
-            label.push_str(&doc.text_content(node));
-        } else if doc.tag_name_is(node, "span")
-            && doc.attr_names(node).iter().all(|name| matches!(name.as_str(), "class" | "style"))
-            && doc.children(node).iter().all(|&child| doc.is_text(child) || doc.is_comment(child))
-        {
-            label.push_str(&doc.text_content(node));
-        } else if !anchor_seen && crate::content_utils::plain_symbol_fragment(doc, node) == Some(id) {
-            anchor_seen = true;
-        } else {
-            return false;
-        }
-    }
-    anchor_seen && label.trim().eq_ignore_ascii_case("copy link")
-}
-
 fn decorative_symbol_permalink(
     doc: &Document, heading: NodeId, anchor: NodeId, notes: &crate::footnotes::NoteSources,
 ) -> bool {
@@ -73,7 +45,7 @@ pub(crate) fn prepare_rich_headings(
         // widget. Its own target, plain symbol and sole Copy link label are
         // stronger evidence than the ambiguous "actions" class alone.
         for child in doc.children(heading).to_vec() {
-            if copy_link_actions_widget(doc, heading, child) {
+            if crate::content_utils::copy_link_actions_widget(doc, heading, child) {
                 doc.remove(child);
             }
         }

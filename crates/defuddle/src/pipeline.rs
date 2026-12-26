@@ -1860,6 +1860,32 @@ fn trailing_link_count(doc: &Document, node: NodeId) -> usize {
     links.len()
 }
 
+fn trailing_heading_text(doc: &Document, heading: NodeId) -> String {
+    // Read the same effective heading label as link evidence: exclude
+    // corroborated self-symbol anchors and exact Copy link widgets without
+    // mutating the DOM or dropping any labeled/other-target real link.
+    let Some(id) = doc.get_attr(heading, "id") else {
+        return doc.text_content(heading);
+    };
+    fn append(doc: &Document, node: NodeId, heading: NodeId, id: &str, out: &mut String) {
+        if node != heading && (crate::content_utils::plain_symbol_fragment(doc, node) == Some(id)
+            || crate::content_utils::copy_link_actions_widget(doc, heading, node))
+        {
+            return;
+        }
+        if let Some(text) = doc.text_node_value(node) {
+            out.push_str(text);
+        } else {
+            for &child in doc.children(node) {
+                append(doc, child, heading, id, out);
+            }
+        }
+    }
+    let mut text = String::new();
+    append(doc, heading, heading, id, &mut text);
+    text
+}
+
 fn remove_trailing_cta_sections(doc: &mut Document, content_id: NodeId) {
     if !doc
         .query_selector_all_in_subtree(content_id, ".author-bio")
@@ -1947,9 +1973,11 @@ fn remove_trailing_cta_sections(doc: &mut Document, content_id: NodeId) {
                     .eq_ignore_ascii_case("conclusion")
         });
         let has_cta = trailing_ids.iter().any(|&id| {
-            let text = doc.text_content(id).trim().to_string();
-            is_cta_heading(&text) || is_appendix_heading(&text)
-                || (is_heading_tag(doc, id) && (related_heading_pattern(&text)
+            let direct_heading = doc.tag_name_is_any(id, &["h2", "h3", "h4", "h5", "h6"]);
+            let text = if direct_heading { trailing_heading_text(doc, id) } else { doc.text_content(id) };
+            let text = text.trim();
+            is_cta_heading(text) || is_appendix_heading(text)
+                || ((direct_heading || is_heading_tag(doc, id)) && (related_heading_pattern(text)
                     || matches!(text.to_ascii_lowercase().as_str(),
                         "comments" | "leave a comment" | "newsletter" | "newsletters" | "email newsletter")))
         });
@@ -2080,6 +2108,12 @@ mod tests {
     fn trailing_cta_retains_affirmative_signals_and_unknown_wrappers() {
         let prose = "The article describes experiments with careful observation, measurements, and a substantial explanation of the procedure followed by readers. ".repeat(14);
         let cases = [
+            ("<h2 id=\"share\"><a href=\"#share\">#</a>Share this article</h2><p>Decorated positive CTA.</p>", "Decorated positive CTA.", false),
+            ("<h4 id=\"comments\">Comments<a href=\"#comments\">¶</a></h4><p>Decorated comment tail.</p>", "Decorated comment tail.", false),
+            ("<h4>Related posts</h4><p>Higher level related tail.</p>", "Higher level related tail.", false),
+            ("<h4>Newsletter</h4><p>Higher level newsletter tail.</p>", "Higher level newsletter tail.", false),
+            ("<h2 id=\"appendix\">Appendix <a href=\"#appendix\">#</a></h2><p>Decorated appendix tail.</p>", "Decorated appendix tail.", false),
+            ("<h4 id=\"related\">Related posts <div class=\"actions\"><a href=\"#related\">#</a><span>Copy link</span></div></h4><p>Proven action widget tail.</p>", "Proven action widget tail.", false),
             ("<h2>Discussion</h2><p>Actual brief final analysis.</p>", "Actual brief final analysis.", true),
             ("<h2>Comments</h2><p>No comments yet.</p>", "No comments yet.", false),
             ("<h2>Newsletter</h2><p>Weekly news in your inbox.</p>", "Weekly news in your inbox.", false),

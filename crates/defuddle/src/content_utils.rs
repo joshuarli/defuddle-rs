@@ -19,6 +19,36 @@ pub(crate) fn plain_symbol_fragment(doc: &Document, anchor: NodeId) -> Option<&s
     Some(fragment)
 }
 
+// A direct actions wrapper is decorative only with the exact corroborated
+// decorative shape: own-ID plain symbol plus a sole Copy link label.
+pub(crate) fn copy_link_actions_widget(doc: &Document, heading: NodeId, widget: NodeId) -> bool {
+    let Some(id) = doc.get_attr(heading, "id") else { return false };
+    if doc.parent(widget) != Some(heading) || !doc.tag_name_is(widget, "div")
+        || !doc.get_attr(widget, "class").is_some_and(|value| value.split_whitespace().any(|token| token == "actions"))
+        || doc.attr_names(widget).iter().any(|name| !matches!(name.as_str(), "class" | "style"))
+    {
+        return false;
+    }
+    let mut anchor_seen = false;
+    let mut label = String::new();
+    for &node in doc.children(widget) {
+        if doc.is_comment(node) { continue; }
+        if doc.is_text(node) {
+            label.push_str(&doc.text_content(node));
+        } else if doc.tag_name_is(node, "span")
+            && doc.attr_names(node).iter().all(|name| matches!(name.as_str(), "class" | "style"))
+            && doc.children(node).iter().all(|&child| doc.is_text(child) || doc.is_comment(child))
+        {
+            label.push_str(&doc.text_content(node));
+        } else if !anchor_seen && plain_symbol_fragment(doc, node) == Some(id) {
+            anchor_seen = true;
+        } else {
+            return false;
+        }
+    }
+    anchor_seen && label.trim().eq_ignore_ascii_case("copy link")
+}
+
 pub(crate) fn count_words(text: &str) -> usize {
     if text.is_empty() {
         return 0;
