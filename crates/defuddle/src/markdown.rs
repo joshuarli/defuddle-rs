@@ -156,6 +156,8 @@ fn build_converter() -> HtmlToMarkdown {
             link_style: LinkStyle::Inlined,
             bullet_list_marker: htmd::options::BulletListMarker::Dash,
             ul_bullet_spacing: 1,
+            ol_number_spacing: 1,
+            list_item_tab_indentation: true,
             ..Default::default()
         })
         .skip_tags(vec!["script", "style", "noscript"]);
@@ -793,10 +795,11 @@ fn postprocess_markdown(md: &str) -> String {
 struct MarkdownPostprocessor<'a> {
     source: &'a str,
     output: String,
-    in_fenced_code: bool,
+    fence_length: Option<usize>,
     previous_blank: bool,
     filled_table_separator: bool,
     previous_nonempty_is_list: bool,
+    previous_nonempty_indent: usize,
     previous_hn_metadata: bool,
 }
 
@@ -805,10 +808,11 @@ impl<'a> MarkdownPostprocessor<'a> {
         Self {
             source,
             output: String::with_capacity(source.len()),
-            in_fenced_code: false,
+            fence_length: None,
             previous_blank: false,
             filled_table_separator: false,
             previous_nonempty_is_list: false,
+            previous_nonempty_indent: 0,
             previous_hn_metadata: false,
         }
     }
@@ -821,11 +825,13 @@ impl<'a> MarkdownPostprocessor<'a> {
         while let Some(line) = lines.next() {
             let next_line = lines.peek().copied();
 
-            if self.in_fenced_code {
+            let fence_text = line.trim_start();
+            let ticks = fence_text.bytes().take_while(|byte| *byte == b'`').count();
+            if let Some(length) = self.fence_length {
                 self.output.push_str(line);
                 self.output.push('\n');
-                if line.trim_start().starts_with("```") {
-                    self.in_fenced_code = false;
+                if ticks >= length && fence_text[ticks..].trim().is_empty() {
+                    self.fence_length = None;
                 }
                 self.previous_blank = false;
                 self.previous_hn_metadata = false;
@@ -833,9 +839,16 @@ impl<'a> MarkdownPostprocessor<'a> {
                 continue;
             }
 
-            if line.trim_start().starts_with("```") {
-                self.flush_line(line.trim(), false);
-                self.in_fenced_code = true;
+            if ticks >= 3 {
+                let (prefix, _) = list_indentation(line);
+                self.output.push_str(prefix);
+                self.flush_line(fence_text.trim_end(), true);
+                self.fence_length = Some(ticks);
+                self.previous_blank = false;
+                self.filled_table_separator = false;
+                self.previous_nonempty_is_list = false;
+                self.previous_nonempty_indent = prefix.len();
+                self.previous_hn_metadata = false;
                 previous_line = Some(line);
                 continue;
             }
@@ -856,7 +869,8 @@ impl<'a> MarkdownPostprocessor<'a> {
                 && previous_line.is_some_and(|previous| previous.trim().is_empty())
                 && next_line.is_some_and(|next| next.trim().is_empty())
             {
-                self.flush_line("---", false);
+                let (prefix, _) = list_indentation(line);
+                self.flush_line(&format!("{prefix}---"), false);
                 previous_line = Some(line);
                 continue;
             }
@@ -890,17 +904,18 @@ impl<'a> MarkdownPostprocessor<'a> {
                 self.output.insert(self.output.len() - 1, ' ');
                 self.output.insert(self.output.len() - 1, ' ');
                 self.flush_line_with_text(&format!("\t{}", metadata.trim()), false);
-                let line_start = self.output[..self.output.len() - 1]
-                    .rfind('\n')
-                    .map_or(0, |index| index + 1);
-                self.output.insert(line_start, '\t');
                 self.previous_hn_metadata = true;
                 previous_line = Some(metadata);
                 continue;
             }
 
-            let processed = process_inline_markdown_line(line);
-            self.flush_line_with_text(&processed, false);
+            let (prefix, body) = list_indentation(line);
+            let processed = process_inline_markdown_line(body);
+            if prefix.is_empty() {
+                self.flush_line_with_text(&processed, false);
+            } else {
+                self.flush_line_with_text(&format!("{prefix}{processed}"), false);
+            }
             previous_line = Some(line);
         }
 
@@ -918,6 +933,7 @@ impl<'a> MarkdownPostprocessor<'a> {
             return;
         }
 
+        let (prefix, line) = list_indentation(line);
         let mut line = Cow::Borrowed(line.trim());
         if is_quote_only_line(&line) {
             let mut owned = line.into_owned();
@@ -949,14 +965,34 @@ impl<'a> MarkdownPostprocessor<'a> {
         );
         line = normalize_terminal_spacing_line(line);
 
-        if is_list_item(&line) && self.previous_nonempty_is_list && self.output.ends_with("\n\n") {
+        if is_list_item(&line)
+            && (!prefix.is_empty()
+                || self.previous_nonempty_is_list
+                || self.previous_nonempty_indent > prefix.len())
+            && self.output.ends_with("\n\n")
+        {
             self.output.pop();
         }
-        self.output.push_str(line.as_ref());
-        self.output.push('\n');
+        for text in line.split('\n') {
+            self.output.push_str(prefix);
+            self.output.push_str(text);
+            self.output.push('\n');
+        }
         self.previous_blank = false;
         self.previous_nonempty_is_list = is_list_item(&line);
+        self.previous_nonempty_indent = prefix.len();
         self.previous_hn_metadata = false;
+    }
+}
+
+// List indentation is emitted by the converter, not arbitrary leading spaces
+// in HTML prose. Process its body normally while retaining the semantic prefix.
+fn list_indentation(line: &str) -> (&str, &str) {
+    if line.starts_with('\t') {
+        let body = line.trim_start_matches(['\t', ' ']);
+        line.split_at(line.len() - body.len())
+    } else {
+        ("", line)
     }
 }
 
@@ -2025,6 +2061,46 @@ mod tests {
         eprintln!("LIST OUTPUT: {:?}", md);
         assert!(md.contains("- Item 1") || md.contains("* Item 1"));
         assert!(md.contains("- Item 2") || md.contains("* Item 2"));
+    }
+
+    #[test]
+    fn mixed_lists_keep_ordered_starts_and_malformed_child_depth() {
+        let html = "<ol start='98'><li>First<ul><li>Nested<ol start='7'><li>Deep</li></ol></li></ul></li><li>Second</li><ul><li>Malformed</li></ul><li><p>Wide</p><p>Continuation</p><ul><li>Wide nested<ol start='5'><li>Deep wide</li></ol></li></ul></li></ol>";
+        let md = html_to_markdown(html);
+        assert_eq!(md, "98. First\n\t- Nested\n\t\t7. Deep\n99. Second\n\t- Malformed\n100. Wide\n\n\t\tContinuation\n\t\t- Wide nested\n\t\t\t5. Deep wide");
+    }
+
+    #[test]
+    fn malformed_leading_list_has_no_parent_item_or_invented_number() {
+        for start in [98, 100] {
+            let html = format!("<p>Before</p><ol start='{start}'><ul><li>First authored</li><li>Second authored</li></ul><li>Numbered</li></ol><p>After</p>");
+            assert_eq!(html_to_markdown(&html), format!("Before\n\n- First authored\n- Second authored\n{start}. Numbered\n\nAfter"));
+        }
+        let html = "<ul><ol start='7'><li>First authored</li><li>Second authored</li></ol><li>Bullet</li></ul>";
+        assert_eq!(html_to_markdown(html), "7. First authored\n8. Second authored\n- Bullet");
+    }
+
+    #[test]
+    fn ordinary_fence_and_nested_quote_keep_literal_content() {
+        let top = "<p>Top</p><pre><code class='language-text'>one\n\n| literal | &lt;br&gt; |\n# **heading**\ntwo</code></pre><p>After</p>";
+        assert_eq!(html_to_markdown(top), "Top\n\n```text\none\n\n| literal | <br> |\n# **heading**\ntwo\n```\n\nAfter");
+        let quote = "<ul><li><p>Item</p><blockquote><p>Literal &lt;br&gt; and <em>quoted</em></p><p>Another quote</p></blockquote><p>After quote</p></li><li>Next</li></ul>";
+        assert_eq!(html_to_markdown(quote), "- Item\n\n\t> Literal \\<br> and *quoted*\n\t> \n\t> Another quote\n\n\tAfter quote\n- Next");
+    }
+
+    #[test]
+    fn nested_fenced_code_keeps_literal_layout_and_longer_fence() {
+        let markdown = "- Item\n\n\t````text\n\t```\n\t| Literal | <br> |\n\t# **heading**\n\t- **inside**and\n\t````\n\n\tAfter **bold**and\n- Next\n\nOrdinary prose";
+        let md = postprocess_markdown(markdown);
+        assert_eq!(md, "- Item\n\n\t````text\n\t```\n\t| Literal | <br> |\n\t# **heading**\n\t- **inside**and\n\t````\n\n\tAfter **bold** and\n- Next\n\nOrdinary prose");
+        assert_eq!(postprocess_markdown("  Ordinary paragraph\n\n  | Literal | \\<br> |"), "Ordinary paragraph\n\n| Literal | \\<br> |");
+    }
+
+    #[test]
+    fn nested_table_normalizes_body_without_losing_list_indent() {
+        let html = "<ul><li><p>Tables</p><table><tr><th>Label</th><th>Value</th></tr><tr><td>Break</td><td>One<br>Two</td></tr><tr><td>Literal</td><td>&lt;br&gt;</td></tr></table></li><li>Next</li></ul>";
+        let md = html_to_markdown(html);
+        assert!(md.contains("\n\t| Break | One<br>Two |\n\t| Literal | \\<br> |\n- Next"), "{md}");
     }
 
     #[test]

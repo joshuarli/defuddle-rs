@@ -13,6 +13,8 @@ pub struct Options {
     pub ul_bullet_spacing: u8,
     /// The number of spaces between the period character and the content.
     pub ol_number_spacing: u8,
+    /// In pure mode, use tab stops (multiple tabs for wide markers) for list continuations.
+    pub list_item_tab_indentation: bool,
     /// If true, the whitespace in inline \<code> tags will be preserved.
     pub preformatted_code: bool,
     pub translation_mode: TranslationMode,
@@ -31,6 +33,7 @@ impl Default for Options {
             bullet_list_marker: BulletListMarker::Asterisk,
             ul_bullet_spacing: 3,
             ol_number_spacing: 2,
+            list_item_tab_indentation: false,
             preformatted_code: false,
             translation_mode: TranslationMode::Pure,
         }

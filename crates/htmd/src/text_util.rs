@@ -221,13 +221,20 @@ pub(crate) fn indent_text_except_first_line(
     indent: usize,
     trim_line_end: bool,
 ) -> String {
-    if indent == 0 {
+    indent_text_except_first_line_with(text, &" ".repeat(indent), trim_line_end)
+}
+
+pub(crate) fn indent_text_except_first_line_with(
+    text: &str,
+    indent_text: &str,
+    trim_line_end: bool,
+) -> String {
+    if indent_text.is_empty() {
         return text.to_string();
     }
     let line_count = text.lines().count();
-    let estimated_capacity = text.len() + (line_count.saturating_sub(1)) * indent;
+    let estimated_capacity = text.len() + (line_count.saturating_sub(1)) * indent_text.len();
     let mut result = String::with_capacity(estimated_capacity);
-    let indent_text = " ".repeat(indent);
     for (idx, line) in text.lines().enumerate() {
         let line = if trim_line_end {
             line.trim_end_matches(is_document_whitespace)
