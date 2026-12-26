@@ -1,3 +1,4 @@
+use assert_cmd::assert::OutputAssertExt;
 use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
@@ -746,6 +747,130 @@ fn cli_extracts_inline_images_to_sidecars() {
     assert!(bytes.starts_with(&[0x89, b'P', b'N', b'G']));
 
     fs::remove_dir_all(&root).expect("remove scratch directory");
+}
+
+fn inline_sidecar_scratch(name: &str) -> PathBuf {
+    let root = std::env::temp_dir().join(format!(
+        "defuddle-{name}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+    ));
+    fs::create_dir(&root).expect("create scratch directory");
+    root
+}
+
+fn inline_svg(fill: &str) -> (String, String) {
+    let svg = format!("<svg xmlns='http://www.w3.org/2000/svg' width='36' height='36'><rect fill='{fill}'/></svg>");
+    let uri: String = svg.bytes().map(|byte| format!("%{byte:02X}")).collect();
+    (svg, format!("data:image/svg+xml,{uri}"))
+}
+
+#[test]
+fn cli_keeps_different_inline_sidecars_in_a_shared_directory() {
+    let root = inline_sidecar_scratch("shared-inline-sidecars");
+    let input = root.join("article.html");
+    let images = root.join("images");
+    let red = inline_svg("red");
+    let tan = inline_svg("tan");
+    for (name, uri, expected_image) in [
+        ("red", &red.1, "image-1.svg"),
+        ("tan", &tan.1, "image-2.svg"),
+        ("red-again", &red.1, "image-1.svg"),
+    ] {
+        fs::write(&input, format!(r#"<article><p>A sample illustration.</p><img src="{uri}" alt="Illustration"></article>"#)).unwrap();
+        let output = root.join(format!("{name}.md"));
+        bin().arg("--markdown").arg("--images-out").arg(&images)
+            .arg("--output").arg(&output).arg(&input).assert().success();
+        let markdown = fs::read_to_string(output).unwrap();
+        assert!(markdown.contains(&format!("](images/{expected_image})")), "{markdown}");
+    }
+    assert_eq!(fs::read(images.join("image-1.svg")).unwrap(), red.0.as_bytes());
+    assert_eq!(fs::read(images.join("image-2.svg")).unwrap(), tan.0.as_bytes());
+    assert_eq!(fs::read_dir(images).unwrap().count(), 2);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn cli_resolves_remote_urls_without_rebasing_inline_sidecars() {
+    let root = inline_sidecar_scratch("inline-sidecar-url-base");
+    let input = root.join("article.html");
+    let images = root.join("assets & photos");
+    let nested = root.join("articles");
+    fs::create_dir(&nested).unwrap();
+    let (svg, uri) = inline_svg("green");
+    fs::write(&input, format!(r#"<html><head><meta property="og:image" content="{uri}"></head>
+        <body><article><p>Two illustrations and a <a href="notes.html">link to notes</a>.
+        <a href="//defuddle-sidecar&#46;invalid/0000000000000000/image-1.svg/">Ordinary external link</a></p>
+        <img src="{uri}" data-src="stale.jpg" alt="Local illustration">
+        <img src="../assets%20%26%20photos/image-1.svg" alt="Remote illustration">"#)).unwrap();
+    for (ext, flag, local, remote) in [
+        ("html", "", r#"src="../assets%20%26%20photos/image-1.svg""#,
+            r#"src="https://example.com/assets%20%26%20photos/image-1.svg""#),
+        ("md", "--markdown", "](../assets%20%26%20photos/image-1.svg)",
+            "](https://example.com/assets%20%26%20photos/image-1.svg)"),
+    ] {
+        let output = nested.join(format!("article.{ext}"));
+        let mut command = bin();
+        if !flag.is_empty() { command.arg(flag); }
+        command.args(["--url", "https://example.com/posts/current", "--images-out"])
+            .arg(&images).arg("--output").arg(&output).arg(&input).assert().success();
+        let article = fs::read_to_string(output).unwrap();
+        assert!(article.contains(local), "{article}");
+        assert!(article.contains(remote), "{article}");
+        assert!(article.contains("https://example.com/posts/notes.html"), "{article}");
+        assert!(article.contains("https://defuddle-sidecar.invalid/0000000000000000/image-1.svg/"), "{article}");
+        assert_eq!(article.matches("defuddle-sidecar.invalid").count(), 1, "{article}");
+        assert!(!article.contains("stale.jpg"), "{article}");
+    }
+    let output = nested.join("article.json");
+    bin().args(["--json", "--url", "https://example.com/posts/current", "--images-out"])
+        .arg(&images).arg("--output").arg(&output).arg(&input).assert().success();
+    let json = fs::read_to_string(output).unwrap();
+    let parsed = deser_json::from_str::<deser_value::Value>(&json).unwrap();
+    let fields = parsed.as_map().unwrap();
+    assert_eq!(fields.get("image").and_then(|field| field.as_str()), Some("../assets%20%26%20photos/image-1.svg"));
+    assert_eq!(json.matches("defuddle-sidecar.invalid").count(), 1, "{json}");
+    assert_eq!(fs::read(images.join("image-1.svg")).unwrap(), svg.as_bytes());
+    assert_eq!(fs::read_dir(images).unwrap().count(), 1);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_does_not_reuse_nonregular_inline_sidecars() {
+    let root = inline_sidecar_scratch("nonregular-inline-sidecars");
+    let input = root.join("article.html");
+    let output = root.join("article.md");
+    let images = root.join("images");
+    fs::create_dir_all(images.join("image-1.svg")).unwrap();
+    let (svg, uri) = inline_svg("red");
+    fs::write(images.join("existing.svg"), &svg).unwrap();
+    std::os::unix::fs::symlink("existing.svg", images.join("image-2.svg")).unwrap();
+    fs::write(&input, format!(r#"<article><p>An illustration.</p><img src="{uri}" alt="Red"></article>"#)).unwrap();
+    bin().arg("--markdown").arg("--images-out").arg(&images)
+        .arg("--output").arg(&output).arg(&input).assert().success();
+    let article = fs::read_to_string(output).unwrap();
+    assert!(article.contains("](images/image-3.svg)"), "{article}");
+    assert!(images.join("image-1.svg").is_dir());
+    assert_eq!(fs::read_link(images.join("image-2.svg")).unwrap(), PathBuf::from("existing.svg"));
+    assert_eq!(fs::read(images.join("existing.svg")).unwrap(), svg.as_bytes());
+    assert_eq!(fs::read(images.join("image-3.svg")).unwrap(), svg.as_bytes());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn cli_refuses_inline_sidecar_output_overlap() {
+    let root = inline_sidecar_scratch("inline-sidecar-overlap");
+    let input = root.join("article.html");
+    let output = root.join("image-1.svg");
+    let (svg, uri) = inline_svg("red");
+    fs::write(&output, &svg).unwrap();
+    fs::write(&input, format!(r#"<article><p>An illustration.</p><img src="{uri}"></article>"#)).unwrap();
+    bin().arg("--markdown").arg("--images-out").arg(&root)
+        .arg("--output").arg(&output).arg(&input).assert().failure()
+        .stderr(predicates::str::contains("output overlaps an image sidecar"));
+    assert_eq!(fs::read(output).unwrap(), svg.as_bytes());
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

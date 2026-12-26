@@ -10,24 +10,6 @@ Next: 17
 - **Fix with:** upstream-resync
 - **Effort:** L
 
-### DEFR-14 · P2 · Inline image sidecars can silently reuse the wrong bytes
-
-- **Area:** CLI
-- **Where:** `crates/defuddle-cli/src/sidecar.rs` (`prepare_sidecars`, `SidecarFiles::save`)
-- **Problem:** `--images-out` numbers inline sidecars from 1 on each run. The fallback used for plain HTML reuses an existing `image-1.png` without checking its bytes, so a second page written to the same directory can silently reference the first page's image. Onefile archive extraction checks existing bytes and returns an error on a mismatch.
-- **Recommendation:** Use content-derived names and verify existing bytes before reuse, or keep numbered names and advance the index when the existing bytes differ.
-- **Fix with:** none
-- **Effort:** S
-
-### DEFR-15 · P2 · Inline image sidecar paths become remote URLs when --url is set
-
-- **Area:** CLI
-- **Where:** `crates/defuddle-cli/src/main.rs` (`run`, `read_onefile_archive`) and `crates/defuddle/src/standardize/urls.rs` (`resolve_urls`)
-- **Problem:** With plain HTML, `prepare_sidecars` substitutes output-relative paths and the CLI passes the rewritten input to `parse_html`. For a retained inline image, `--markdown --output out.md --images-out img --url https://example.com/post` can then emit `![](https://example.com/img/image-1.png)` even though the bytes were written locally. Onefile archives use `parse_html_with_local_images` with the localized path map and preserve local references.
-- **Recommendation:** Preserve the CLI-created inline sidecar paths through extraction while keeping normal URL resolution for other references. Check the existing Onefile path handling before adding a separate mechanism.
-- **Fix with:** none
-- **Effort:** S
-
 ### DEFR-10 · P3 · Decide whether to retire profiling snapshot machinery
 
 - **Area:** Needs owner · profiling
