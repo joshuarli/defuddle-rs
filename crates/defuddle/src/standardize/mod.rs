@@ -59,16 +59,16 @@ pub(crate) fn standardize_content(
     strip_unwanted_attributes(doc, content_id);
     unwrap_bare_spans(doc, content_id);
     unwrap_special_links(doc, content_id);
-    for figcaption in doc.query_selector_all_in_subtree(content_id, "figcaption") {
-        for anchor in doc.query_selector_all_in_subtree(figcaption, "a") {
-            doc.unwrap(anchor);
-        }
-    }
     unwrap_figure_content_wrappers(doc, content_id);
     normalize_srcset_attributes(doc, content_id);
     remove_base64_placeholder_images(doc, content_id);
     remove_empty_video_elements(doc, content_id);
-    dedup_images(doc, content_id);
+    // Archive URLs identify supplied resources, not inferred CDN variants.
+    // Leave identity to localize_images so similar missing resources
+    // cannot discard an available archived image.
+    if local_images.is_none() {
+        dedup_images(doc, content_id);
+    }
     remove_obsolete_elements(doc, content_id);
     remove_empty_elements(doc, content_id);
     remove_trailing_headings(doc, content_id);

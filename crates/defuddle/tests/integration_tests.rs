@@ -1380,3 +1380,120 @@ fn table_markdown_preserves_real_breaks_but_escapes_literal_markup() {
     assert!(md.contains("Before after."), "{md}");
     assert!(md.contains("End of prose."), "{md}");
 }
+
+#[test]
+fn upstream_gallery_preserves_distinct_images_and_captions() {
+    let html = include_str!("fixtures/upstream-gallery/elements--image-gallery.html");
+    let oracle = include_str!("fixtures/upstream-gallery/elements--image-gallery.md");
+    let expected = oracle.split_once("\n```\n\n").unwrap().1;
+    // Rust intentionally omits Markdown image alt text; preserve all URLs
+    // and text in document order. Paragraph layout is not an image identity
+    // contract, but losing a source or caption is.
+    let omit_alt = regex_lite::Regex::new(r"!\[[^\]]*\]\(").unwrap();
+    let normalized = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let result = defuddle::parse_html(html, defuddle::DefuddleOptions {
+        url: Some("https://www.example.com/article/harbor-gallery".into()),
+        separate_markdown: true,
+        ..Default::default()
+    }).expect("gallery fixture parses");
+    let md = result.content_markdown.as_deref().unwrap();
+    assert_eq!(normalized(md), normalized(&omit_alt.replace_all(expected, "![](")));
+    assert_eq!(md.matches("1920.jpg?width=620").count(), 1, "{md}");
+    assert!(result.content.contains(r#"alt="The ferry leaving the harbor""#), "{}", result.content);
+}
+
+#[test]
+fn upstream_figure_caption_keeps_links_emphasis_and_citation() {
+    let html = include_str!("fixtures/upstream-gallery/elements--figcaption-markup.html");
+    let expected = include_str!("fixtures/upstream-gallery/elements--figcaption-markup.md");
+    let result = defuddle::parse_html(html, defuddle::DefuddleOptions {
+        url: Some("https://www.example.com/article/harbor-photos".into()),
+        separate_markdown: true,
+        ..Default::default()
+    }).expect("caption fixture parses");
+    let md = result.content_markdown.as_deref().unwrap();
+    for line in expected.lines().filter(|line| line.starts_with("Harbor at dawn,") || line.starts_with("[The painter]") || line.starts_with("[^1]:")) {
+        assert!(md.contains(line), "missing {line:?} in {md}");
+    }
+}
+
+#[test]
+fn gallery_identity_does_not_merge_ambiguous_assets_or_links() {
+    let html = r#"<article><h1>Gallery</h1><p>The gallery records distinct items, even when their labels and filenames resemble each other.</p>
+      <figure><img src="https://example.com/a/photo-large.jpg" alt="Shared">
+      <img src="https://example.com/b/photo-small.jpg" alt="Shared">
+      <img src="https://other.example/a/photo-small.jpg" alt="Shared">
+      <img src="https://example.com/a/chart.png?id=one" alt="Shared">
+      <img src="https://example.com/a/chart.png?id=two" alt="Shared">
+      <img src="https://example.com/_next/image?url=%2Fa.png&w=640" alt="Shared">
+      <img src="https://example.com/_next/image?url=%2Fb.png&w=640" alt="Shared">
+      <figcaption>Distinct items</figcaption></figure>
+      <figure><img src="https://example.com/p/photo-small.jpg" alt="Same asset">
+      <img src="https://example.com/p/photo-large.webp" alt="Same asset">
+      <figcaption>Two size variants</figcaption></figure>
+      <figure><a href="/first"><img src="https://example.com/x/logo-small.png"></a>
+      <a href="/second"><img src="https://example.com/x/logo-large.png"></a>
+      <figcaption>Different links</figcaption></figure>
+      <figure><img src="https://example.com/repeat.png" alt="Intentional repeat">
+      <img src="https://example.com/repeat.png" alt="Intentional repeat">
+      <figcaption>Repeated image</figcaption></figure><p>End of gallery.</p></article>"#;
+    let result = defuddle::parse_html(html, defuddle::DefuddleOptions {
+        url: Some("https://example.com/article".into()),
+        content_selector: Some("article".into()),
+        separate_markdown: true,
+        ..Default::default()
+    }).expect("gallery parses");
+    let md = result.content_markdown.as_deref().unwrap();
+    for src in ["https://example.com/a/photo-large.jpg", "https://example.com/b/photo-small.jpg",
+        "https://other.example/a/photo-small.jpg", "https://example.com/a/chart.png?id=one",
+        "https://example.com/a/chart.png?id=two", "https://example.com/_next/image?url=%2Fa.png&w=640",
+        "https://example.com/_next/image?url=%2Fb.png&w=640", "https://example.com/p/photo-large.webp"] {
+        assert!(md.contains(src), "missing {src}: {md}");
+    }
+    assert!(!md.contains("https://example.com/p/photo-small.jpg"), "{md}");
+    assert!(md.contains("[![](https://example.com/x/logo-small.png)](https://example.com/first)"), "{md}");
+    assert!(md.contains("[![](https://example.com/x/logo-large.png)](https://example.com/second)"), "{md}");
+    assert_eq!(md.matches("![](https://example.com/repeat.png)").count(), 2, "{md}");
+}
+
+#[test]
+fn gallery_archive_keeps_distinct_mapped_resources_and_omits_missing() {
+    let html = r#"<article><h1>Saved gallery</h1><p>The archive contains distinct images despite similar source names.</p>
+      <figure><img src="asset-small.png" alt="Shared"><img src="asset-large.png" alt="Shared">
+      <img src="asset-medium.png" alt="Shared"><figcaption>Saved assets</figcaption></figure>
+      <p>End of archived article.</p></article>"#;
+    let images = [
+        ("asset-small.png".to_string(), "saved/image-1.png".to_string()),
+        ("asset-large.png".to_string(), "saved/image-2.png".to_string())
+    ].into_iter().collect();
+    let result = defuddle::parse_html_with_local_images(html, defuddle::DefuddleOptions {
+        content_selector: Some("article".into()),
+        separate_markdown: true,
+        ..Default::default()
+    }, &images).expect("archive gallery parses");
+    let md = result.content_markdown.as_deref().unwrap();
+    assert!(md.contains("![](saved/image-1.png)"), "{md}");
+    assert!(md.contains("![](saved/image-2.png)"), "{md}");
+    assert!(!md.contains("asset-medium.png"), "{md}");
+    assert!(!result.content.contains("asset-medium.png"), "{}", result.content);
+}
+
+#[test]
+fn ambiguous_responsive_gallery_sources_and_unsafe_caption_links() {
+    let html = r#"<article><h1>Responsive gallery</h1><p>Two independently authored fallback images share a responsive source.</p>
+      <figure><img src="https://example.com/fallback-a.png" srcset="https://example.com/shared.png 800w" alt="Shared">
+      <img src="https://example.com/fallback-b.png" srcset="https://example.com/shared.png 800w" alt="Shared">
+      <figcaption><a href="javascript:alert(1)" onclick="alert(2)">Unsafe label</a> and <a href="https://example.com/source">Safe source</a></figcaption>
+      </figure><p>End of article content.</p></article>"#;
+    let result = defuddle::parse_html(html, defuddle::DefuddleOptions {
+        content_selector: Some("article".into()),
+        separate_markdown: true,
+        ..Default::default()
+    }).expect("responsive gallery parses");
+    let md = result.content_markdown.as_deref().unwrap();
+    assert!(result.content.contains("fallback-a.png"), "{}", result.content);
+    assert!(result.content.contains("fallback-b.png"), "{}", result.content);
+    assert_eq!(md.matches("![](https://example.com/shared.png)").count(), 2, "{md}");
+    assert!(md.contains("Unsafe label and [Safe source](https://example.com/source)"), "{md}");
+    assert!(!result.content.contains("javascript:") && !result.content.contains("onclick="), "{}", result.content);
+}

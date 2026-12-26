@@ -19,3 +19,7 @@ Targeted expected-output update: `extractor--chatgpt-citations.md` incorporates
 only the table-row line-break change from upstream
 `7fab5a3948da8d93bd401671ed45b19d1be80a38`. The remaining snapshot stays pinned
 to the commit above; the new airports fixture is separately pinned.
+
+The two caption-link lines in `issues--227-noscript-lazy-images.md` likewise
+incorporate only the exact upstream `a912a94987cc62eaf65f3c51eee4ab781feede2b`
+change, retaining the existing Rust alt-text policy.
