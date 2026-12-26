@@ -1557,3 +1557,28 @@ fn enclosing_sup_normalization_keeps_sibling_markup() {
         assert!(md.contains(needle), "missing {needle}: {md}");
     }
 }
+
+#[test]
+fn upstream_list_item_blocks_preserve_continuations() {
+    let html = include_str!("fixtures/upstream-lists/elements--list-item-blocks.html");
+    let oracle = include_str!("fixtures/upstream-lists/elements--list-item-blocks.md");
+    let expected = oracle.split_once("\n```\n\n").unwrap().1.trim_end();
+    let result = defuddle::parse_html(html, defuddle::DefuddleOptions {
+        url: Some("https://www.example.com/article/packing-steps".into()),
+        separate_markdown: true,
+        ..Default::default()
+    }).expect("list fixture parses");
+    assert_eq!(result.content_markdown.as_deref().unwrap(), expected);
+}
+
+#[test]
+fn upstream_lists_after_colon_remain_nested() {
+    let html = include_str!("fixtures/upstream-lists/content-patterns--nested-list-after-colon.html");
+    let oracle = include_str!("fixtures/upstream-lists/content-patterns--nested-list-after-colon.md");
+    let expected = oracle.split_once("\n```\n\n").unwrap().1.trim_end();
+    let result = defuddle::parse_html(html, defuddle::DefuddleOptions {
+        separate_markdown: true,
+        ..Default::default()
+    }).expect("nested fixture parses");
+    assert_eq!(result.content_markdown.as_deref().unwrap(), expected);
+}

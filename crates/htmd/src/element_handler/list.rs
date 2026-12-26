@@ -6,7 +6,7 @@ use crate::{
     node_util::{get_node_tag_name, get_parent_node},
     options::{Options, TranslationMode},
     serialize_if_faithful,
-    text_util::{concat_strings, indent_text_except_first_line, join_blocks},
+    text_util::{concat_strings, indent_text_except_first_line, indent_text_except_first_line_with, join_blocks},
 };
 
 pub(super) fn list_handler(handlers: &dyn Handlers, element: Element) -> Option<HandlerResult> {
@@ -36,9 +36,8 @@ pub(super) fn list_handler(handlers: &dyn Handlers, element: Element) -> Option<
         }
     }
     let parent = get_parent_node(element.node);
-    let is_parent_li = parent
-        .map(|p| get_node_tag_name(&p).is_some_and(|tag| tag == "li"))
-        .unwrap_or(false);
+    let parent_tag = parent.as_ref().and_then(get_node_tag_name);
+    let is_parent_li = parent_tag == Some("li");
 
     let result = if element.tag == "ol" {
         let (content, translated) = get_ol_content(handlers, &element);
@@ -66,6 +65,12 @@ pub(super) fn list_handler(handlers: &dyn Handlers, element: Element) -> Option<
 
     if is_parent_li {
         Some(concat_strings!("\n", trimmed, "\n").into())
+    } else if uses_tab_indentation(handlers.options()) && matches!(parent_tag, Some("ul" | "ol")) {
+        // Invalid but common HTML puts the nested list directly in its parent.
+        // Ordered parents add the actual preceding marker's indent below.
+        let prefix = if parent_tag == Some("ul") { "\t" } else { "" };
+        let nested = indent_text_except_first_line_with(trimmed, prefix, true);
+        Some(concat_strings!("\n", prefix, nested, "\n").into())
     } else {
         Some(concat_strings!("\n\n", trimmed, "\n\n").into())
     }
@@ -74,6 +79,7 @@ pub(super) fn list_handler(handlers: &dyn Handlers, element: Element) -> Option<
 struct ListChildContent {
     text: String,
     is_li: bool,
+    is_nested_list: bool,
 }
 
 fn get_ol_content(handlers: &dyn Handlers, element: &Element) -> (String, bool) {
@@ -102,12 +108,14 @@ fn get_ol_content(handlers: &dyn Handlers, element: &Element) -> (String, bool) 
             buffer.push(ListChildContent {
                 text: res.content,
                 is_li: true,
+                is_nested_list: false,
             });
             li_count += 1;
         } else {
             buffer.push(ListChildContent {
                 text: res.content,
                 is_li: false,
+                is_nested_list: matches!(get_node_tag_name(child), Some("ul" | "ol")),
             });
         }
     }
@@ -128,6 +136,11 @@ fn get_ol_content(handlers: &dyn Handlers, element: &Element) -> (String, bool) 
                     curr_li_idx,
                     highest_index,
                 )
+            } else if content.is_nested_list && uses_tab_indentation(handlers.options()) {
+                let prefix = tab_indent(curr_li_idx.to_string().len() + 1 + usize::from(handlers.options().ol_number_spacing));
+                let text = content.text.trim_matches('\n');
+                let nested = indent_text_except_first_line_with(text, &prefix, true);
+                concat_strings!("\n", prefix, nested, "\n")
             } else {
                 content.text
             }
@@ -153,16 +166,55 @@ fn add_ol_li_marker(
     highest_index: usize,
 ) -> String {
     let index_str = index.to_string();
-    let spacing =
-        " ".repeat(options.ol_number_spacing as usize + digits(highest_index) - index_str.len());
+    let spacing = if uses_tab_indentation(options) {
+        // Pure output normalizes markers to one space; do not align different
+        // digit widths with padding that would make continuation offsets wrong.
+        " ".repeat(usize::from(options.ol_number_spacing))
+    } else {
+        " ".repeat(options.ol_number_spacing as usize + digits(highest_index) - index_str.len())
+    };
     let content = content.trim_start_matches('\n');
-    let content = indent_text_except_first_line(content, index_str.len() + 1 + spacing.len(), true);
+    let content = indent_list_continuations(options, content, index_str.len() + 1 + spacing.len());
     concat_strings!("\n", index_str, ".", spacing, content)
+}
+
+fn uses_tab_indentation(options: &Options) -> bool {
+    options.list_item_tab_indentation && options.translation_mode == TranslationMode::Pure
+}
+
+fn tab_indent(width: usize) -> String {
+    // Keep all list prefixes on four-column stops even at mixed nesting depths.
+    // At most three extra columns are legal in an item's Markdown continuation.
+    "\t".repeat(width.div_ceil(4).max(1))
+}
+
+pub(super) fn indent_list_continuations(options: &Options, content: &str, width: usize) -> String {
+    if uses_tab_indentation(options) {
+        indent_text_except_first_line_with(content, &tab_indent(width), true)
+    } else {
+        indent_text_except_first_line(content, width, true)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use crate::element_handler::list::digits;
+
+    #[test]
+    fn tab_indentation_is_opt_in_and_does_not_change_faithful_mode() {
+        use crate::{HtmlToMarkdown, options::{Options, TranslationMode}};
+        let html = "<ul><li>Parent<ul><li>Child</li></ul></li></ul>";
+        let default = HtmlToMarkdown::new().convert(html).unwrap();
+        assert!(default.contains("\n    *   Child"), "{default}");
+        assert!(!default.contains('\t'));
+        let faithful = |tab| HtmlToMarkdown::builder().options(Options {
+            translation_mode: TranslationMode::Faithful,
+            list_item_tab_indentation: tab,
+            ..Default::default()
+        }).build().convert(html).unwrap();
+        assert_eq!(faithful(false), faithful(true));
+        assert!(!faithful(true).contains('\t'));
+    }
 
     #[test]
     fn test_count_digits() {

@@ -1,10 +1,10 @@
 use crate::{
     Element,
-    element_handler::{HandlerResult, Handlers},
+    element_handler::{HandlerResult, Handlers, list::indent_list_continuations},
     node_util::{get_node_tag_name, get_parent_node},
     options::BulletListMarker,
     serialize_if_faithful,
-    text_util::{TrimDocumentWhitespace, concat_strings, indent_text_except_first_line},
+    text_util::{TrimDocumentWhitespace, concat_strings},
 };
 
 pub(super) fn list_item_handler(
@@ -25,7 +25,7 @@ pub(super) fn list_item_handler(
             "-"
         };
         let spacing = " ".repeat(handlers.options().ul_bullet_spacing.into());
-        let content = indent_text_except_first_line(&content, marker.len() + spacing.len(), true);
+        let content = indent_list_continuations(handlers.options(), &content, marker.len() + spacing.len());
 
         Some(concat_strings!("\n", marker, spacing, content).into())
     };
