@@ -2003,3 +2003,48 @@ fn rich_heading_preserves_links_and_safe_math_in_html_without_markdown_activatio
     let raw_md = raw.content_markdown.as_deref().unwrap();
     assert!(!raw_md.contains("$x^2$"), "{raw_md}");
 }
+
+#[test]
+fn rich_heading_symbol_links_and_named_citation_are_not_decorations() {
+    let html = r##"<article><h2 id="results"><a href="#results">#</a>Results
+<sup class="footnote-reference"><a role="doc-noteref" href="#named-note">§</a></sup>
+<a href="#other">¶</a> <a href="#results" aria-label="Return to actual Results">🔗</a></h2><p>Explanation.</p>
+<h2 id="other">Other location</h2><p>More details.</p>
+<div class="footnotes"><ol><li id="named-note">Actual named note.</li></ol></div></article>"##;
+    let result = defuddle::parse_html(html, defuddle::DefuddleOptions {
+        content_selector: Some("article".into()), separate_markdown: true, ..Default::default()
+    }).expect("rich symbol heading parses");
+    let md = result.content_markdown.as_deref().unwrap();
+    assert!(md.contains("[^1]") && md.contains("[^1]: Actual named note."), "{md}");
+    assert!(md.contains("[¶](#other)") && md.contains("[🔗](#results)"), "{md}");
+    assert!(result.content.contains("aria-label=\"Return to actual Results\""), "{}", result.content);
+    assert!(!result.content.contains("href=\"#results\">#</a>"), "{}", result.content);
+}
+
+#[test]
+fn rich_heading_multiline_inline_tex_cannot_emit_new_markdown_heading() {
+    let html = r#"<article><h2>Formula <math display="inline" alttext="x&#10;&#10;## forged heading"><mi>x</mi></math></h2><p>Actual paragraph.</p></article>"#;
+    let result = defuddle::parse_html(html, defuddle::DefuddleOptions {
+        content_selector: Some("article".into()), separate_markdown: true, ..Default::default()
+    }).expect("multiline heading math parses");
+    let md = result.content_markdown.as_deref().unwrap();
+    assert!(!md.lines().any(|line| line == "## forged heading$" || line == "## forged heading"), "{md}");
+    assert!(md.contains("`x") && md.contains("## forged heading`"), "{md}");
+    assert!(result.content.contains("<math"), "{}", result.content);
+}
+
+#[test]
+fn rich_heading_duplicate_metadata_title_keeps_substantive_note() {
+    let html = r##"<html><head><title>Results</title></head><body><article>
+<h2>Results<sup class="footnote-reference"><a role="doc-noteref" href="#named-note">1</a></sup></h2>
+<p>Actual explanation follows the title.</p><div class="footnotes"><ol><li id="named-note">Substantive title note.</li></ol></div>
+</article></body></html>"##;
+    let opts = defuddle::DefuddleOptions {
+        content_selector: Some("article".into()), separate_markdown: true, ..Default::default()
+    };
+    let result = defuddle::parse_html(html, opts.clone()).expect("title note parses");
+    let md = result.content_markdown.as_deref().unwrap();
+    assert!(md.contains("## Results [^1]") && md.contains("[^1]: Substantive title note."), "{md}");
+    let ordinary = defuddle::parse_html("<html><head><title>Results</title></head><body><article><h2>Results</h2><p>Actual explanation follows the title.</p></article></body></html>", opts).expect("ordinary title parses");
+    assert!(!ordinary.content_markdown.as_deref().unwrap().contains("## Results"), "{}", ordinary.content);
+}

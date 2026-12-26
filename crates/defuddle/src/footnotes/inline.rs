@@ -81,6 +81,10 @@ impl NoteSources {
             !doc.is_removed(node) && doc.contains(heading, node)
         })
     }
+
+    pub(crate) fn contains_original_id(&self, id: &str) -> bool {
+        self.ids.contains_key(id)
+    }
 }
 
 pub(crate) fn retain_note_sources(doc: &Document, content: NodeId) -> NoteSources {
@@ -204,7 +208,8 @@ pub(crate) fn normalize_mathml_for_markdown(doc: &mut Document, body: NodeId) ->
         let inert = tex.contains("](") || tex.contains(['`', '$'])
             || (tex.contains('<') && tex.contains('>'))
             || lower.contains("javascript:") || lower.contains("data:")
-            || lower.contains("://");
+            || lower.contains("://")
+            || (class == "math math-inline" && tex.trim().contains(['\r', '\n']));
         let replacement = if inert {
             doc.create_element(parent, "code", &[])
         } else {

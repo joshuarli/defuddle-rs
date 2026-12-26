@@ -46,7 +46,7 @@ pub(crate) fn standardize_content(
     move_inline_whitespace(doc, content_id);
     standardize_preformatted_elements(doc, content_id);
     remove_html_comments(doc, content_id);
-    standardize_headings(doc, content_id, metadata_title);
+    standardize_headings(doc, content_id, metadata_title, &rich_headings);
     unwrap_chroma_line_number_tables(doc, content_id);
     unwrap_layout_tables(doc, content_id);
     normalize_data_tables(doc, content_id);
