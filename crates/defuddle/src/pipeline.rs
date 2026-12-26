@@ -244,8 +244,9 @@ pub(crate) fn remove_by_selector_protected(
     remove_exact: bool,
     remove_partial: bool,
     protected: NodeId,
+    protected_notes: &FxHashSet<NodeId>,
 ) {
-    let mut protected_nodes = FxHashSet::default();
+    let mut protected_nodes = protected_notes.clone();
     let mut current = Some(protected);
     while let Some(node) = current {
         protected_nodes.insert(node);
@@ -654,7 +655,7 @@ fn find_ascii_case_insensitive(haystack: &str, pattern: &str) -> Option<usize> {
         .windows(pattern.len())
         .position(|window| window.eq_ignore_ascii_case(pattern.as_bytes()))
 }
-pub(crate) fn remove_hidden_elements(doc: &mut Document) {
+pub(crate) fn remove_hidden_elements(doc: &mut Document, protected_notes: &FxHashSet<NodeId>) -> Vec<NodeId> {
     let all_elements = doc.query_selector_all("*");
     let mut to_remove = Vec::new();
 
@@ -718,6 +719,8 @@ pub(crate) fn remove_hidden_elements(doc: &mut Document) {
         }
     }
 
+    let retained: Vec<_> = to_remove.iter().copied().filter(|id| protected_notes.contains(id)).collect();
+    to_remove.retain(|id| !protected_notes.contains(id));
     for id in to_remove {
         if let Some(parent) = doc.parent(id) {
             let siblings = doc.children(parent).to_vec();
@@ -733,9 +736,10 @@ pub(crate) fn remove_hidden_elements(doc: &mut Document) {
         }
         doc.remove(id);
     }
+    retained
 }
 /// Remove low-scoring elements based on link-density heuristics.
-pub(crate) fn score_and_remove(doc: &mut Document, content_id: NodeId) {
+pub(crate) fn score_and_remove(doc: &mut Document, content_id: NodeId, protected_notes: &FxHashSet<NodeId>) {
     // Process repeatedly since removals may create new low-scoring parents
     for _ in 0..3 {
         let mut to_remove = Vec::new();
@@ -750,6 +754,9 @@ pub(crate) fn score_and_remove(doc: &mut Document, content_id: NodeId) {
         }
 
         for id in all {
+            if protected_notes.contains(&id) {
+                continue;
+            }
             if doc.tag_name_is_any(id, &["pre", "code", "blockquote", "figure"]) {
                 continue;
             }

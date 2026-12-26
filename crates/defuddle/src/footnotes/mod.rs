@@ -8,6 +8,9 @@ use crate::dom::{Document, NodeId};
 use rustc_hash::FxHashMap;
 use std::sync::OnceLock;
 
+mod inline;
+pub(crate) use inline::{NoteSources, collect as collect_explicit_notes, finish as finish_explicit_notes, retain_note_sources};
+
 /// Footnote heading regex — matches headings that delimit footnote sections.
 /// Also matches compound headings like "References and notes".
 const FOOTNOTE_SECTION_RE: &str =

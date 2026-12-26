@@ -379,7 +379,8 @@ fn build_converter() -> HtmlToMarkdown {
             let is_footnotes = el
                 .attrs
                 .iter()
-                .any(|a| &*a.name.local == "id" && a.value.as_ref() == "footnotes");
+                .any(|a| (&*a.name.local == "id" && a.value.as_ref() == "footnotes")
+                    || (&*a.name.local == "class" && a.value.as_ref() == "defuddle-explicit-footnotes"));
             if !is_footnotes {
                 return _h.fallback(el);
             }
@@ -420,7 +421,14 @@ fn build_converter() -> HtmlToMarkdown {
                                             ..
                                         } => {
                                             let tag = &*name.local;
-                                            if tag == "a" {
+                                            if tag == "div" && attrs.borrow().iter().any(|attr| {
+                                                &*attr.name.local == "class"
+                                                    && attr.value.as_ref() == "defuddle-note-content"
+                                            }) {
+                                                // Explicit note bodies use the same converter as
+                                                // the article, preserving math and inline spacing.
+                                                text.push_str(_h.walk_children(lc).content.trim());
+                                            } else if tag == "a" {
                                                 let a_attrs = attrs.borrow();
                                                 let href = a_attrs
                                                     .iter()

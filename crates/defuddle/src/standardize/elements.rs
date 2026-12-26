@@ -3,7 +3,7 @@ use crate::extraction_selectors::{
     ALLOWED_EMPTY_ELEMENTS, BLOCK_ELEMENTS, BLOCK_LEVEL_ELEMENTS, INLINE_ELEMENTS,
     PRESERVE_ELEMENTS,
 };
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 fn tag_in(tag: &str, candidates: &[&str]) -> bool {
     candidates
@@ -410,21 +410,24 @@ pub(crate) fn remove_empty_br_paragraphs(doc: &mut Document, content_id: NodeId)
     }
 }
 
-pub(crate) fn remove_empty_lines(doc: &mut Document, content_id: NodeId) {
+pub(crate) fn remove_empty_lines(doc: &mut Document, content_id: NodeId, preserve: &FxHashSet<NodeId>) {
     let children = doc.children(content_id).to_vec();
     for child in children {
-        remove_empty_text_nodes(doc, child);
+        remove_empty_text_nodes(doc, child, preserve);
     }
 }
 
-pub(crate) fn remove_empty_text_nodes(doc: &mut Document, node: NodeId) {
+fn remove_empty_text_nodes(doc: &mut Document, node: NodeId, preserve: &FxHashSet<NodeId>) {
+    if preserve.contains(&node) {
+        return;
+    }
     if doc.is_element(node) {
         if doc.tag_name_is_any(node, &["pre", "code"]) {
             return;
         }
         let children = doc.children(node).to_vec();
         for child in children {
-            remove_empty_text_nodes(doc, child);
+            remove_empty_text_nodes(doc, child, preserve);
         }
     }
     let text_children: Vec<NodeId> = doc
