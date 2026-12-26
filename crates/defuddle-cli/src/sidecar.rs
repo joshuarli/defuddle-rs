@@ -403,7 +403,25 @@ fn matches_existing(path: &Path, bytes: &[u8]) -> bool {
     if !info.is_file() || info.len() != bytes.len() as u64 {
         return false;
     }
-    let Ok(mut file) = fs::File::open(path) else { return false };
+    // Reopen without following the final component or blocking on a
+    // nonregular entry if the directory changes after the initial stat.
+    #[cfg(unix)]
+    let opened = {
+        use rustix::fs::{Mode, OFlags, open};
+        open(
+            path,
+            OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
+            Mode::empty(),
+        )
+        .map(fs::File::from)
+    };
+    #[cfg(not(unix))]
+    let opened = fs::File::open(path);
+    let Ok(mut file) = opened else { return false };
+    let Ok(info) = file.metadata() else { return false };
+    if !info.is_file() || info.len() != bytes.len() as u64 {
+        return false;
+    }
     let mut buffer = [0; 8192];
     for chunk in bytes.chunks(buffer.len()) {
         if file.read_exact(&mut buffer[..chunk.len()]).is_err() || &buffer[..chunk.len()] != chunk {

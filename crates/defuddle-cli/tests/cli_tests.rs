@@ -798,7 +798,7 @@ fn cli_resolves_remote_urls_without_rebasing_inline_sidecars() {
     let nested = root.join("articles");
     fs::create_dir(&nested).unwrap();
     let (svg, uri) = inline_svg("green");
-    fs::write(&input, format!(r#"<html><head><meta property="og:image" content="{uri}"></head>
+    fs::write(&input, format!(r#"<html><head><meta property="og:image" content="{uri}"><meta name="description" content="{uri}"></head>
         <body><article><p>Two illustrations and a <a href="notes.html">link to notes</a>.
         <a href="//defuddle-sidecar&#46;invalid/0000000000000000/image-1.svg/">Ordinary external link</a></p>
         <img src="{uri}" data-src="stale.jpg" alt="Local illustration">
@@ -830,6 +830,18 @@ fn cli_resolves_remote_urls_without_rebasing_inline_sidecars() {
     let fields = parsed.as_map().unwrap();
     assert_eq!(fields.get("image").and_then(|field| field.as_str()), Some("../assets%20%26%20photos/image-1.svg"));
     assert_eq!(json.matches("defuddle-sidecar.invalid").count(), 1, "{json}");
+
+    let output = nested.join("property.txt");
+    bin().args(["--property", "image", "--url", "https://example.com/posts/current", "--images-out"])
+        .arg(&images).arg("--output").arg(&output).arg(&input).assert().success();
+    assert_eq!(fs::read_to_string(output).unwrap().trim_end(), "../assets%20%26%20photos/image-1.svg");
+
+    let output = nested.join("frontmatter.md");
+    bin().args(["--frontmatter", "--markdown", "--url", "https://example.com/posts/current", "--images-out"])
+        .arg(&images).arg("--output").arg(&output).arg(&input).assert().success();
+    let frontmatter = fs::read_to_string(output).unwrap();
+    assert!(frontmatter.contains("description: ../assets%20%26%20photos/image-1.svg\n"), "{frontmatter}");
+    assert_eq!(frontmatter.matches("defuddle-sidecar.invalid").count(), 1, "{frontmatter}");
     assert_eq!(fs::read(images.join("image-1.svg")).unwrap(), svg.as_bytes());
     assert_eq!(fs::read_dir(images).unwrap().count(), 1);
     fs::remove_dir_all(root).unwrap();
@@ -846,15 +858,24 @@ fn cli_does_not_reuse_nonregular_inline_sidecars() {
     let (svg, uri) = inline_svg("red");
     fs::write(images.join("existing.svg"), &svg).unwrap();
     std::os::unix::fs::symlink("existing.svg", images.join("image-2.svg")).unwrap();
+    #[cfg(target_os = "linux")]
+    rustix::fs::mkfifoat(rustix::fs::CWD, images.join("image-3.svg"), rustix::fs::Mode::RUSR).unwrap();
+    let saved_name = if cfg!(target_os = "linux") { "image-4.svg" } else { "image-3.svg" };
     fs::write(&input, format!(r#"<article><p>An illustration.</p><img src="{uri}" alt="Red"></article>"#)).unwrap();
-    bin().arg("--markdown").arg("--images-out").arg(&images)
+    assert_cmd::Command::from_std(bin()).timeout(Duration::from_secs(10))
+        .arg("--markdown").arg("--images-out").arg(&images)
         .arg("--output").arg(&output).arg(&input).assert().success();
     let article = fs::read_to_string(output).unwrap();
-    assert!(article.contains("](images/image-3.svg)"), "{article}");
+    assert!(article.contains(&format!("](images/{saved_name})")), "{article}");
     assert!(images.join("image-1.svg").is_dir());
     assert_eq!(fs::read_link(images.join("image-2.svg")).unwrap(), PathBuf::from("existing.svg"));
     assert_eq!(fs::read(images.join("existing.svg")).unwrap(), svg.as_bytes());
-    assert_eq!(fs::read(images.join("image-3.svg")).unwrap(), svg.as_bytes());
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::FileTypeExt;
+        assert!(fs::symlink_metadata(images.join("image-3.svg")).unwrap().file_type().is_fifo());
+    }
+    assert_eq!(fs::read(images.join(saved_name)).unwrap(), svg.as_bytes());
     fs::remove_dir_all(root).unwrap();
 }
 
