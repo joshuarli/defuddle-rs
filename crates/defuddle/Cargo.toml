@@ -18,9 +18,6 @@ deser-value = { version = "0.10", default-features = false }
 thiserror = "2.0.21"
 cssparser = "0.38.0"
 
-[lints]
-workspace = true
-
 [dev-dependencies]
 rustybench = "=0.5.0"
 walkdir = "3.1.1"

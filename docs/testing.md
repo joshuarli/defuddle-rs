@@ -2,7 +2,7 @@
 
 ## Commands
 
-Run the workspace build, test, and clippy commands in [AGENTS.md](../AGENTS.md). `--workspace` includes the opt-in `defuddle-wasm` adapter. The default members are `defuddle` and `defuddle-cli`. For a focused core check, use `cargo test -p defuddle`, `cargo test -p defuddle --test fixture_harness`, or `cargo test -p defuddle --test integration_tests`.
+Run the workspace build, test, and check commands in [AGENTS.md](../AGENTS.md). `--workspace` includes the opt-in `defuddle-wasm` adapter. The default members are `defuddle` and `defuddle-cli`. For a focused core check, use `cargo test -p defuddle`, `cargo test -p defuddle --test fixture_harness`, or `cargo test -p defuddle --test integration_tests`.
 
 ## WASM runtime
 

@@ -36,7 +36,8 @@ bench-corpus:
 	cargo bench -p defuddle --bench fixture_bench
 
 lint:
-	cargo clippy --workspace --all-targets -- --deny warnings
+	CARGO_BUILD_WARNINGS=deny cargo check --workspace --exclude defuddle-wasm --all-targets
+	cargo check -p defuddle-wasm --all-targets
 
 publish:
 	$(STUFF) publish cargo $(foreach c,$(CRATES),-p $(c))

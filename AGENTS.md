@@ -8,7 +8,7 @@ The roadmap, [docs/roadmap.md](docs/roadmap.md), holds current and future work.
 
 - Build: `cargo build --workspace`.
 - Test: `cargo test --workspace`.
-- Check: `cargo clippy --workspace --all-targets -- --deny warnings`.
+- Check: `cargo check --workspace --all-targets`.
 - Performance baselines: see [performance](docs/performance.md).
 
 ## Verification

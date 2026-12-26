@@ -1,4 +1,3 @@
-#![allow(clippy::disallowed_types)]
 mod dom_walker;
 pub mod element_handler;
 mod html_escape;
