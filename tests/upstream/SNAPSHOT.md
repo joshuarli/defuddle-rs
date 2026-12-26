@@ -15,3 +15,7 @@ Vendored contents:
 
 `fixture_harness_discovers_current_fixture_set` in [`crates/defuddle/tests/fixture_harness.rs`](../../crates/defuddle/tests/fixture_harness.rs) checks the current fixture and expected-file counts.
 
+Targeted expected-output update: `extractor--chatgpt-citations.md` incorporates
+only the table-row line-break change from upstream
+`7fab5a3948da8d93bd401671ed45b19d1be80a38`. The remaining snapshot stays pinned
+to the commit above; the new airports fixture is separately pinned.
