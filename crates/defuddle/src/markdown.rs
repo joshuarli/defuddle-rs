@@ -812,6 +812,15 @@ struct Fence<'a> {
     list_prefix: &'a str,
 }
 
+fn indentation_columns(line: &str) -> usize {
+    line.bytes().take_while(|byte| matches!(byte, b' ' | b'\t'))
+        .fold(0, |column, byte| if byte == b'\t' {
+            (column / 4 + 1) * 4
+        } else {
+            column + 1
+        })
+}
+
 fn quote_prefix(line: &str) -> (usize, &str) {
     let mut body = line.trim_start_matches([' ', '\t']);
     let mut depth = 0;
@@ -871,14 +880,24 @@ impl<'a> MarkdownPostprocessor<'a> {
 
             let candidate = fence_candidate(line);
             if let Some(open) = self.fence {
-                // Leaving a blockquote also ends an unclosed quoted fence.
-                // A literal extra '>' inside the code is not a closing quote.
-                if open.quote_depth > 0 && !line.trim().is_empty()
-                    && quote_prefix(line).0 < open.quote_depth
-                {
+                let list_indent = indentation_columns(open.list_prefix);
+                let current_indent = indentation_columns(line);
+                // Leaving either container ends an unclosed fence. A literal
+                // extra quote marker or deeper list-code delimiter is not a
+                // closing delimiter in the opening container.
+                let leaves_quote = open.quote_depth > 0 && quote_prefix(line).0 < open.quote_depth;
+                let leaves_list = list_indent > 0 && current_indent < list_indent;
+                if !line.trim().is_empty() && (leaves_quote || leaves_list) {
                     self.fence = None;
+                    // The prior blank is a container boundary, not spacing
+                    // between tight list items in the same container.
+                    self.previous_nonempty_indent = 0;
+                    self.previous_nonempty_is_list = false;
                 } else {
-                    if line.is_empty() && open.quote_depth == 0 {
+                    let before_outer_list_sibling = list_indent > 0
+                        && next_line.is_some_and(|next| !next.trim().is_empty()
+                            && indentation_columns(next) < list_indent);
+                    if line.is_empty() && open.quote_depth == 0 && !before_outer_list_sibling {
                         self.output.push_str(open.list_prefix);
                     }
                     self.output.push_str(line);
@@ -886,6 +905,7 @@ impl<'a> MarkdownPostprocessor<'a> {
                     if candidate.is_some_and(|(close, info)| {
                         close.marker == open.marker && close.length >= open.length
                             && close.quote_depth == open.quote_depth && info.trim().is_empty()
+                            && (list_indent == 0 || current_indent.saturating_sub(list_indent) <= 3)
                     }) {
                         self.fence = None;
                     }
@@ -2211,6 +2231,20 @@ mod tests {
         assert_eq!(postprocess_markdown(&format!("- Item\n\n{quoted}")), "- Item\n\n\t> > ````text\n\t> > b = y[](z)\n\t> > ```\n\t> > > ````\n\t> > ~~~~\n\t> > print(\"wow!![a](b)\")\n\t> > ````\n\n**outside** and");
         let tilde = "~~~~text\n````\n~~~\nraw[](url)\n~~~~\n\n**outside**and";
         assert_eq!(postprocess_markdown(tilde), "~~~~text\n````\n~~~\nraw[](url)\n~~~~\n\n**outside** and");
+    }
+
+    #[test]
+    fn nested_fence_closer_respects_opening_list_indentation() {
+        let raw = "- Item\n\n\t````\n\t\t````\n\tb = y[](z)\n\t  ````\n- Next **outside**and";
+        assert_eq!(postprocess_markdown(raw), "- Item\n\n\t````\n\t\t````\n\tb = y[](z)\n\t  ````\n- Next **outside** and");
+        let html = "<ul><li>Item<pre><code>a\n    ```\nb = y[](z)</code></pre></li><li>Next <strong>outside</strong>and</li></ul>";
+        assert_eq!(html_to_markdown(html), "- Item\n\n\t````\n\ta\n\t    ```\n\tb = y[](z)\n\t````\n- Next **outside** and");
+    }
+
+    #[test]
+    fn leaving_unclosed_nested_list_fence_does_not_swallow_outer_sibling() {
+        let raw = "- Item\n\n\t```\n\traw[](url)\n\n- Next **outside**and";
+        assert_eq!(postprocess_markdown(raw), "- Item\n\n\t```\n\traw[](url)\n\n- Next **outside** and");
     }
 
     #[test]
