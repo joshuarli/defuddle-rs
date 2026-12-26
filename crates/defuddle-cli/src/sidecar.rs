@@ -1,5 +1,7 @@
+use std::borrow::Cow;
 use std::env;
 use std::fs::{self, OpenOptions};
+use std::hash::{BuildHasher, RandomState};
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 
@@ -273,6 +275,7 @@ struct SidecarFiles<'a> {
     directory: &'a Path,
     output: &'a Path,
     seen: FxHashMap<Vec<u8>, String>,
+    next_index: usize,
     remaining: Option<u64>,
 }
 
@@ -283,6 +286,7 @@ impl<'a> SidecarFiles<'a> {
             directory,
             output,
             seen: FxHashMap::default(),
+            next_index: 1,
             remaining,
         })
     }
@@ -295,37 +299,49 @@ impl<'a> SidecarFiles<'a> {
         if let Some(path) = self.seen.get(&bytes) {
             return Ok(path.clone());
         }
-        let name = format!("image-{}.{extension}", self.seen.len() + 1);
-        let destination = self.directory.join(name);
-        let verify_existing = self.remaining.is_some();
-        if verify_existing && same_destination(&destination, self.output) {
-            return Err("Onefile output overlaps an image sidecar".to_string());
-        }
-        if verify_existing || !destination.exists() {
+        let destination = loop {
+            let name = format!("image-{}.{extension}", self.next_index);
+            self.next_index += 1;
+            let destination = self.directory.join(name);
+            if same_destination(&destination, self.output) {
+                let kind = if self.remaining.is_some() { "Onefile" } else { "Article" };
+                return Err(format!("{kind} output overlaps an image sidecar"));
+            }
             match OpenOptions::new().write(true).create_new(true).open(&destination) {
-                Ok(mut file) => file.write_all(&bytes)
-                    .map_err(|error| format!("Cannot write sidecar image: {error}"))?,
-                Err(error) if verify_existing && error.kind() == std::io::ErrorKind::AlreadyExists => {
-                    if !matches_existing(&destination, &bytes) {
+                Ok(mut file) => {
+                    file.write_all(&bytes)
+                        .map_err(|error| format!("Cannot write sidecar image: {error}"))?;
+                    break destination;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    if matches_existing(&destination, &bytes) {
+                        break destination;
+                    }
+                    if self.remaining.is_some() {
                         return Err(format!("Sidecar image already exists with different contents: {}", destination.display()));
                     }
+                    // Plain documents can share a destination directory. Never
+                    // overwrite a file or adopt it based on its name alone.
                 }
                 Err(error) => return Err(format!("Cannot create sidecar image: {error}")),
             }
-        }
+        };
         let relative = relative_path(&destination, parent_or_current(self.output));
         let relative = relative.to_string_lossy();
-        let relative = if verify_existing && !cfg!(windows) {
-            encode_local_url(&relative)
+        let relative = if cfg!(windows) {
+            encode_local_url(&relative.replace('\\', "/"))
         } else {
-            let portable = relative.replace('\\', "/");
-            if verify_existing { encode_local_url(&portable) } else { portable }
+            encode_local_url(&relative)
         };
         self.seen.insert(bytes, relative.clone());
         Ok(relative)
     }
 
-    fn inline(&mut self, html: &str) -> Result<String, String> {
+    fn inline(
+        &mut self,
+        html: &str,
+        mut reference: impl FnMut(String) -> String,
+    ) -> Result<String, String> {
         let mut output = String::with_capacity(html.len());
         let mut cursor = 0;
         for uri in find_data_uris(html) {
@@ -351,7 +367,7 @@ impl<'a> SidecarFiles<'a> {
             }
             let path = self.save(bytes, extension_for(&uri.mime))?;
             output.push_str(&html[cursor..uri.start]);
-            output.push_str(&path);
+            output.push_str(&reference(path));
             cursor = uri.end;
         }
         output.push_str(&html[cursor..]);
@@ -387,10 +403,32 @@ fn matches_existing(path: &Path, bytes: &[u8]) -> bool {
     if !info.is_file() || info.len() != bytes.len() as u64 {
         return false;
     }
-    let mut existing = Vec::new();
-    fs::File::open(path)
-        .and_then(|file| file.take(bytes.len() as u64 + 1).read_to_end(&mut existing))
-        .is_ok() && existing == bytes
+    // Reopen without following the final component or blocking on a
+    // nonregular entry if the directory changes after the initial stat.
+    #[cfg(unix)]
+    let opened = {
+        use rustix::fs::{Mode, OFlags, open};
+        open(
+            path,
+            OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
+            Mode::empty(),
+        )
+        .map(fs::File::from)
+    };
+    #[cfg(not(unix))]
+    let opened = fs::File::open(path);
+    let Ok(mut file) = opened else { return false };
+    let Ok(info) = file.metadata() else { return false };
+    if !info.is_file() || info.len() != bytes.len() as u64 {
+        return false;
+    }
+    let mut buffer = [0; 8192];
+    for chunk in bytes.chunks(buffer.len()) {
+        if file.read_exact(&mut buffer[..chunk.len()]).is_err() || &buffer[..chunk.len()] != chunk {
+            return false;
+        }
+    }
+    matches!(file.read(&mut buffer[..1]), Ok(0))
 }
 
 fn encode_local_url(path: &str) -> String {
@@ -406,13 +444,71 @@ fn encode_local_url(path: &str) -> String {
     url
 }
 
+pub(crate) struct InlinePaths {
+    prefix: String,
+    paths: FxHashMap<String, String>,
+}
+
+pub(crate) fn restore_inline<'a>(value: &'a str, paths: Option<&InlinePaths>) -> Cow<'a, str> {
+    match paths {
+        Some(paths) => paths.restore(value),
+        None => Cow::Borrowed(value),
+    }
+}
+
+impl InlinePaths {
+    fn restore<'a>(&self, value: &'a str) -> Cow<'a, str> {
+        let Some((head, mut tail)) = value.split_once(&self.prefix) else {
+            return Cow::Borrowed(value);
+        };
+        let mut result = String::with_capacity(value.len());
+        result.push_str(head);
+        loop {
+            if let Some((name, rest)) = tail.split_once('/')
+                && let Some(path) = self.paths.get(name)
+            {
+                result.push_str(path);
+                tail = rest;
+            } else {
+                result.push_str(&self.prefix);
+            }
+            let Some((head, rest)) = tail.split_once(&self.prefix) else {
+                result.push_str(tail);
+                return Cow::Owned(result);
+            };
+            result.push_str(head);
+            tail = rest;
+        }
+    }
+}
+
 pub(crate) fn prepare_sidecars(
     html: &str,
     images_dir: &Path,
     output_path: &Path,
-) -> Result<String, String> {
-    SidecarFiles::new(images_dir, output_path, None)?.inline(html)
-        .map(|html| rewrite_img_tags(&html))
+    page_url: Option<&str>,
+) -> Result<(String, InlinePaths), String> {
+    // Defuddle parses supplied HTML without fetching. Give our inline images
+    // temporary absolute names so their references cannot be confused with
+    // normal relative URLs or rebased by the extractor. Restore only the
+    // generated names at the CLI output boundary.
+    // Per-input names also separate our references from URLs constructed
+    // by parsing or expanding character references in supplied HTML.
+    let prefix = loop {
+        let nonce = RandomState::new().hash_one("inline sidecars");
+        let namespace = format!("defuddle-sidecar.invalid/{nonce:016x}/");
+        if !html.contains(&namespace) && !page_url.is_some_and(|url| url.contains(&namespace)) {
+            break format!("https://{namespace}");
+        }
+    };
+    let mut paths = FxHashMap::default();
+    let rewritten = SidecarFiles::new(images_dir, output_path, None)?.inline(html, |path| {
+        let name = path.rsplit('/').next().expect("sidecar has a filename").to_owned();
+        let reference = format!("{prefix}{name}/");
+        paths.insert(name, path);
+        reference
+    })?;
+    Ok((rewrite_img_tags(&rewritten), InlinePaths { prefix, paths }))
 }
 
 pub(crate) fn prepare_onefile_sidecars(
@@ -423,7 +519,7 @@ pub(crate) fn prepare_onefile_sidecars(
     output_path: &Path,
 ) -> Result<(String, FxHashMap<String, String>), String> {
     let mut files = SidecarFiles::new(images_dir, output_path, Some(MAX_ONEFILE_IMAGE_BYTES))?;
-    let html = files.inline(html)?;
+    let html = files.inline(html, std::convert::identity)?;
     let mut paths: FxHashMap<_, _> = files.seen.values().map(|path| (path.clone(), path.clone())).collect();
     let declared: FxHashMap<_, _> = metadata.get("entries").and_then(|value| value.as_seq())
         .into_iter().flatten()

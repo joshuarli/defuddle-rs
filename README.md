@@ -53,7 +53,7 @@ defuddle --markdown --url https://example.com/article article.html > article.md
 cat article.html | defuddle --json --url https://example.com/article
 ```
 
-By default, the command writes cleaned HTML to standard output. `--markdown` writes Markdown, `--json` writes the result and metadata as JSON, and `--output FILE` selects a destination file. `--frontmatter` writes metadata fields; combine it with `--markdown` to append the article body. Values are inserted without YAML quoting, so metadata containing newlines or YAML syntax can make the block invalid. For saved self-contained pages, `--images-out DIR` writes each embedded image to a sidecar file and rewrites the article to reference it relatively; it also neutralizes `data-src`-style lazy attributes so the local image is not replaced by a stale remote URL.
+By default, the command writes cleaned HTML to standard output. `--markdown` writes Markdown, `--json` writes the result and metadata as JSON, and `--output FILE` selects a destination file. `--frontmatter` writes metadata fields; combine it with `--markdown` to append the article body. Values are inserted without YAML quoting, so metadata containing newlines or YAML syntax can make the block invalid. For saved self-contained pages, `--images-out DIR` writes each embedded image to a sidecar file and rewrites the article to reference it relatively; it also neutralizes `data-src`-style lazy attributes so the local image is not replaced by a stale remote URL. Inline image references remain relative when `--url` resolves the article's ordinary URLs. In plain HTML, an existing numbered sidecar is reused only if its contents match; otherwise the CLI chooses another name without overwriting the existing file.
 
 | Option | Purpose |
 | --- | --- |

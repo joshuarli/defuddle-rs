@@ -126,14 +126,20 @@ fn run() -> Result<(), String> {
 
     let sidecar_paths = images_out.as_deref().zip(output_path.as_deref());
     let mut cli_input = read_cli_input(&input_source, sidecar_paths)?;
-    if let Some((images_dir, output)) = sidecar_paths
-        && cli_input.local_images.is_none()
-    {
-        cli_input.source_html = sidecar::prepare_sidecars(&cli_input.source_html, images_dir, output)?;
-    }
     if page_url.is_none() {
         page_url = cli_input.page_url;
     }
+    let inline_sidecars = if let Some((images_dir, output)) = sidecar_paths
+        && cli_input.local_images.is_none()
+    {
+        let (rewritten, paths) = sidecar::prepare_sidecars(
+            &cli_input.source_html, images_dir, output, page_url.as_deref(),
+        )?;
+        cli_input.source_html = rewritten;
+        Some(paths)
+    } else {
+        None
+    };
 
     let options = defuddle::DefuddleOptions {
         url: page_url,
@@ -178,35 +184,35 @@ fn run() -> Result<(), String> {
 
     if let Some(value) = property_value {
         let mut out = out;
-        writeln!(out, "{value}").map_err(|e| e.to_string())?;
+        writeln!(out, "{}", sidecar::restore_inline(value, inline_sidecars.as_ref())).map_err(|e| e.to_string())?;
         return Ok(());
     }
 
     if json_output {
         let mut out = out;
         let json = deser_json::to_string(&parsed_page).map_err(|e| e.to_string())?;
-        writeln!(out, "{json}").map_err(|e| e.to_string())?;
+        writeln!(out, "{}", sidecar::restore_inline(&json, inline_sidecars.as_ref())).map_err(|e| e.to_string())?;
         return Ok(());
     }
 
     if frontmatter {
         let mut out = out;
         writeln!(out, "---").map_err(|e| e.to_string())?;
-        writeln!(out, "title: {}", parsed_page.title).map_err(|e| e.to_string())?;
-        writeln!(out, "author: {}", parsed_page.author).map_err(|e| e.to_string())?;
+        writeln!(out, "title: {}", sidecar::restore_inline(&parsed_page.title, inline_sidecars.as_ref())).map_err(|e| e.to_string())?;
+        writeln!(out, "author: {}", sidecar::restore_inline(&parsed_page.author, inline_sidecars.as_ref())).map_err(|e| e.to_string())?;
         if !parsed_page.description.is_empty() {
-            writeln!(out, "description: {}", parsed_page.description)
+            writeln!(out, "description: {}", sidecar::restore_inline(&parsed_page.description, inline_sidecars.as_ref()))
                 .map_err(|e| e.to_string())?;
         }
-        writeln!(out, "site: {}", parsed_page.site).map_err(|e| e.to_string())?;
+        writeln!(out, "site: {}", sidecar::restore_inline(&parsed_page.site, inline_sidecars.as_ref())).map_err(|e| e.to_string())?;
         if !parsed_page.published.is_empty() {
-            writeln!(out, "published: {}", parsed_page.published).map_err(|e| e.to_string())?;
+            writeln!(out, "published: {}", sidecar::restore_inline(&parsed_page.published, inline_sidecars.as_ref())).map_err(|e| e.to_string())?;
         }
         writeln!(out, "language: {}", parsed_page.language).map_err(|e| e.to_string())?;
-        writeln!(out, "domain: {}", parsed_page.domain).map_err(|e| e.to_string())?;
+        writeln!(out, "domain: {}", sidecar::restore_inline(&parsed_page.domain, inline_sidecars.as_ref())).map_err(|e| e.to_string())?;
         writeln!(out, "---").map_err(|e| e.to_string())?;
         if markdown && let Some(ref md) = parsed_page.content_markdown {
-            write!(out, "{md}").map_err(|e| e.to_string())?;
+            write!(out, "{}", sidecar::restore_inline(md, inline_sidecars.as_ref())).map_err(|e| e.to_string())?;
         }
         return Ok(());
     }
@@ -214,10 +220,10 @@ fn run() -> Result<(), String> {
     let mut out = out;
     if markdown {
         if let Some(ref md) = parsed_page.content_markdown {
-            write!(out, "{md}").map_err(|e| e.to_string())?;
+            write!(out, "{}", sidecar::restore_inline(md, inline_sidecars.as_ref())).map_err(|e| e.to_string())?;
         }
     } else {
-        write!(out, "{}", parsed_page.content).map_err(|e| e.to_string())?;
+        write!(out, "{}", sidecar::restore_inline(&parsed_page.content, inline_sidecars.as_ref())).map_err(|e| e.to_string())?;
     }
 
     Ok(())
