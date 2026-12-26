@@ -1497,3 +1497,63 @@ fn ambiguous_responsive_gallery_sources_and_unsafe_caption_links() {
     assert!(md.contains("Unsafe label and [Safe source](https://example.com/source)"), "{md}");
     assert!(!result.content.contains("javascript:") && !result.content.contains("onclick="), "{}", result.content);
 }
+
+#[test]
+fn gallery_shared_responsive_winner_does_not_hide_other_candidates() {
+    let html = r#"<article><h1>Responsive image alternatives</h1>
+      <p>Two image pairs have a shared selected width, but independent smaller alternatives.</p>
+      <figure><img src="https://example.com/common.png" srcset="https://example.com/a.png 100w, https://example.com/common.png 800w">
+      <img src="https://example.com/common.png" srcset="https://example.com/b.png 100w, https://example.com/common.png 800w">
+      <figcaption>Same fallback, distinct alternatives</figcaption></figure>
+      <figure><img srcset="https://example.com/c.png 100w, https://example.com/shared.png 800w">
+      <img srcset="https://example.com/d.png 100w, https://example.com/shared.png 800w">
+      <figcaption>No fallback, distinct alternatives</figcaption></figure>
+      <p>End of article.</p></article>"#;
+    let result = defuddle::parse_html(html, defuddle::DefuddleOptions {
+        content_selector: Some("article".into()),
+        separate_markdown: true,
+        ..Default::default()
+    }).expect("responsive gallery parses");
+    for name in ["a.png", "b.png", "c.png", "d.png"] {
+        assert!(result.content.contains(name), "missing {name}: {}", result.content);
+    }
+    let md = result.content_markdown.as_deref().unwrap();
+    assert_eq!(md.matches("![](https://example.com/common.png)").count(), 2, "{md}");
+    assert_eq!(md.matches("![](https://example.com/shared.png)").count(), 2, "{md}");
+}
+
+#[test]
+fn archive_gallery_keeps_lightbox_variants_and_repeated_mapped_content() {
+    let html = r#"<article><h1>Saved gallery</h1><p>The archive includes both the thumbnail and full-size image.</p>
+      <figure><a href="full.png"><img src="thumb.png"></a><img src="full.png">
+      <img src="full.png"><img src="absent.png"><figcaption>Saved assets</figcaption></figure>
+      <p>End of archived article.</p></article>"#;
+    let images = [
+        ("thumb.png".to_string(), "saved/thumb.png".to_string()),
+        ("full.png".to_string(), "saved/full.png".to_string()),
+    ].into_iter().collect();
+    let result = defuddle::parse_html_with_local_images(html, defuddle::DefuddleOptions {
+        content_selector: Some("article".into()),
+        separate_markdown: true,
+        ..Default::default()
+    }, &images).expect("saved lightbox parses");
+    let md = result.content_markdown.as_deref().unwrap();
+    assert!(md.contains("![](saved/thumb.png)"), "{md}");
+    assert_eq!(md.matches("![](saved/full.png)").count(), 2, "{md}");
+    assert!(!md.contains("absent.png") && !result.content.contains("absent.png"), "{}", result.content);
+}
+
+#[test]
+fn enclosing_sup_normalization_keeps_sibling_markup() {
+    let html = r##"<article><h1>References</h1><p>Before <em>kept emphasis</em><sup id="cite_ref-1"><a href="#cite_note-1">[1]</a></sup><strong>kept strong</strong> and <a href="https://example.com/source">kept link</a>.</p>
+       <p>More article context to preserve.</p><ol class="references"><li id="cite_note-1">Reference text.</li></ol></article>"##;
+    let result = defuddle::parse_html(html, defuddle::DefuddleOptions {
+        content_selector: Some("article".into()),
+        separate_markdown: true,
+        ..Default::default()
+    }).expect("reference article parses");
+    let md = result.content_markdown.as_deref().unwrap();
+    for needle in ["*kept emphasis*", "[^1]", "**kept strong**", "[kept link](https://example.com/source)", "[^1]: Reference text."] {
+        assert!(md.contains(needle), "missing {needle}: {md}");
+    }
+}

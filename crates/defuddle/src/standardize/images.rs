@@ -442,6 +442,16 @@ fn image_rank(doc: &Document, id: NodeId) -> (bool, u8, u32, u8) {
 fn merge_duplicate_images(doc: &mut Document, group: &[NodeId]) {
     let Some((&first, others)) = group.split_first() else { return };
     if others.is_empty() { return; }
+    // A common selected width can hide different responsive alternatives.
+    // Keep separately declared srcsets unless their entire declaration
+    // agrees; choosing a best URL does not establish equivalence.
+    let responsive_sets: FxHashSet<_> = group.iter()
+        .filter_map(|&id| doc.get_attr(id, "srcset").map(str::trim))
+        .filter(|value| !value.is_empty())
+        .collect();
+    if responsive_sets.len() > 1 {
+        return;
+    }
     // A labeled exact-src repeat may be intentional. Distinct link
     // destinations are also authored content, not interchangeable copies.
     if doc.get_attr(first, "src").is_some_and(|src| !src.is_empty())
