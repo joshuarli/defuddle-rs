@@ -13,8 +13,9 @@ kepano/defuddle at `aabdc3156a69a45a14fce20b9e4d6c6f571dfb0d`.
 The references oracle compares the complete Markdown body, retaining the
 functional link destination that the donor deliberately flattens and the
 incumbent spaces before explicit reference markers. The inline-content
-oracle compares its complete retained prefix, retaining emphasis and the
-actual method link. The generic trailing-section extraction still loses
-the final Limitations section; this is a separate unqualified gap, not an
-expected-output rewrite. The returned HTML preserves the actual MathML and
+oracle compares its complete body, retaining emphasis and the actual
+method link. The direct CTA predicate and public parser formerly dropped
+the Limitations section, including its genuine prose. They now retain that
+section and remove only its corroborated self-permalink Copy link widget.
+The returned HTML preserves the actual MathML and
 heading ID; safe TeX conversion occurs in the Markdown-only path.

@@ -1935,13 +1935,10 @@ fn upstream_rich_heading_retains_math_and_custom_inline_text() {
         separate_markdown: true,
         ..Default::default()
     }).expect("rich heading parses");
-    // Short trailing section extraction is separately tracked; compare the
-    // complete heading/body prefix without changing that generic heuristic.
     let expected = expected.replace("THE dependence on $x^2$ and $x^2$: method ordinary detail",
         "THE *dependence* on $x^2$ and $x^2$: [method](https://example.com/method) ordinary detail");
-    let prefix = expected.split_once("\n\n## Limitations").unwrap().0;
     let actual = result.content_markdown.as_deref().unwrap();
-    assert!(actual == prefix || actual == expected, "{actual}\n\n{}", result.content);
+    assert_eq!(actual, expected, "{}", result.content);
     assert!(result.content.contains("id=\"measurement\"") && result.content.matches("<math").count() == 2, "{}", result.content);
 }
 
@@ -2047,4 +2044,37 @@ fn rich_heading_duplicate_metadata_title_keeps_substantive_note() {
     assert!(md.contains("## Results [^1]") && md.contains("[^1]: Substantive title note."), "{md}");
     let ordinary = defuddle::parse_html("<html><head><title>Results</title></head><body><article><h2>Results</h2><p>Actual explanation follows the title.</p></article></body></html>", opts).expect("ordinary title parses");
     assert!(!ordinary.content_markdown.as_deref().unwrap().contains("## Results"), "{}", ordinary.content);
+}
+
+#[test]
+fn upstream_heading_limitations_tail_is_not_a_cta() {
+    let html = include_str!("fixtures/upstream-headings/headings--inline-content.html");
+    let opts = defuddle::DefuddleOptions {
+        url: Some("https://example.com/article".into()), separate_markdown: true, ..Default::default()
+    };
+    let without = defuddle::parse_html(html, defuddle::DefuddleOptions { remove_content_patterns: Some(false), ..opts.clone() }).expect("content-pattern bypass diagnostic");
+    let baseline = defuddle::parse_html(html, opts).expect("ordinary extraction");
+    assert!(without.content.contains("Limitations") && without.content.contains("The comparison does not account for differences between instruments."), "{}", without.content);
+    assert!(baseline.content.contains("Limitations") && baseline.content.contains("The comparison does not account for differences between instruments."), "{}", baseline.content);
+}
+
+#[test]
+fn heading_copy_link_widget_removal_requires_exact_decoration() {
+    let cases = [
+        (r##"<div class="actions"><a href="#section" class="anchor">#</a><span>Copy link</span></div>"##, false, "Copy link"),
+        (r##"<div class="actions"><a href="#section" class="anchor">#</a><span>Copy link</span><span>Authored detail</span></div>"##, true, "Authored detail"),
+        (r##"<div class="actions"><a href="#other" class="anchor">#</a><span>Copy link</span></div>"##, true, "href=\"#other\""),
+        (r##"<div class="actions"><a href="#section" aria-label="Actual accessible target">#</a><span>Copy link</span></div>"##, true, "Actual accessible target"),
+        (r##"<div class="actions" title="Authored wrapper"><a href="#section">#</a><span>Copy link</span></div>"##, true, "Authored wrapper"),
+    ];
+    for (widget, retained, marker) in cases {
+        let html = format!(r#"<article><h2 id="section">Section {widget}</h2><p>Authored body.</p><h2 id="other">Other target</h2><p>Another body.</p></article>"#);
+        let result = defuddle::parse_html(&html, defuddle::DefuddleOptions {
+            content_selector: Some("article".into()),
+            remove_content_patterns: Some(false), separate_markdown: true,
+            ..Default::default()
+        }).expect("ordinary heading widget parses");
+        assert_eq!(result.content.contains(marker), retained, "{}", result.content);
+        assert!(result.content.contains("id=\"section\"") && result.content.contains("Authored body."), "{}", result.content);
+    }
 }

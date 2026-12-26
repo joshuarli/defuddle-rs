@@ -1,3 +1,24 @@
+use crate::dom::{Document, NodeId};
+
+// A plain symbol is only evidence of decoration when its caller can also
+// corroborate the destination. Preserve independently meaningful labels.
+pub(crate) fn plain_symbol_fragment(doc: &Document, anchor: NodeId) -> Option<&str> {
+    if !doc.tag_name_is(anchor, "a") {
+        return None;
+    }
+    let fragment = doc.get_attr(anchor, "href")?.strip_prefix('#')?;
+    if fragment.is_empty()
+        || !matches!(doc.text_content(anchor).trim(), "#" | "¶" | "§" | "🔗")
+        || doc.children(anchor).iter().any(|&node| !doc.is_text(node) && !doc.is_comment(node))
+        || doc.attr_names(anchor).iter().any(|name| {
+            matches!(name.as_str(), "id" | "title" | "role" | "alt") || name.starts_with("aria-")
+        })
+    {
+        return None;
+    }
+    Some(fragment)
+}
+
 pub(crate) fn count_words(text: &str) -> usize {
     if text.is_empty() {
         return 0;

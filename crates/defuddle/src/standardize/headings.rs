@@ -1,24 +1,43 @@
 use crate::dom::{Document, NodeId};
 use rustc_hash::FxHashSet;
 
-fn decorative_symbol_permalink(
-    doc: &Document, heading: NodeId, anchor: NodeId, notes: &crate::footnotes::NoteSources,
-) -> bool {
-    if notes.named_ref_nodes.contains(&anchor) || !doc.tag_name_is(anchor, "a") {
-        return false;
-    }
-    let Some(fragment) = doc.get_attr(anchor, "href").and_then(|href| href.strip_prefix('#')) else {
-        return false;
-    };
-    if fragment.is_empty()
-        || !matches!(doc.text_content(anchor).trim(), "#" | "¶" | "§" | "🔗")
-        || doc.children(anchor).iter().any(|&node| !doc.is_text(node) && !doc.is_comment(node))
-        || doc.attr_names(anchor).iter().any(|name| {
-            matches!(name.as_str(), "id" | "title" | "role" | "alt") || name.starts_with("aria-")
-        })
+fn copy_link_actions_widget(doc: &Document, heading: NodeId, widget: NodeId) -> bool {
+    let Some(id) = doc.get_attr(heading, "id") else { return false };
+    if !doc.tag_name_is(widget, "div")
+        || !doc.get_attr(widget, "class").is_some_and(|value| value.split_whitespace().any(|token| token == "actions"))
+        || doc.attr_names(widget).iter().any(|name| !matches!(name.as_str(), "class" | "style"))
     {
         return false;
     }
+    let mut anchor_seen = false;
+    let mut label = String::new();
+    for &node in doc.children(widget) {
+        if doc.is_comment(node) { continue; }
+        if doc.is_text(node) {
+            label.push_str(&doc.text_content(node));
+        } else if doc.tag_name_is(node, "span")
+            && doc.attr_names(node).iter().all(|name| matches!(name.as_str(), "class" | "style"))
+            && doc.children(node).iter().all(|&child| doc.is_text(child) || doc.is_comment(child))
+        {
+            label.push_str(&doc.text_content(node));
+        } else if !anchor_seen && crate::content_utils::plain_symbol_fragment(doc, node) == Some(id) {
+            anchor_seen = true;
+        } else {
+            return false;
+        }
+    }
+    anchor_seen && label.trim().eq_ignore_ascii_case("copy link")
+}
+
+fn decorative_symbol_permalink(
+    doc: &Document, heading: NodeId, anchor: NodeId, notes: &crate::footnotes::NoteSources,
+) -> bool {
+    if notes.named_ref_nodes.contains(&anchor) {
+        return false;
+    }
+    let Some(fragment) = crate::content_utils::plain_symbol_fragment(doc, anchor) else {
+        return false;
+    };
     if doc.get_attr(heading, "id") == Some(fragment) {
         return true;
     }
@@ -50,6 +69,14 @@ pub(crate) fn prepare_rich_headings(
 ) -> FxHashSet<NodeId> {
     let mut rich = FxHashSet::default();
     for heading in doc.query_selector_all_in_subtree(content, "h1,h2,h3,h4,h5,h6") {
+        // Ordinary headings may also contain the pinned donor's exact copy
+        // widget. Its own target, plain symbol and sole Copy link label are
+        // stronger evidence than the ambiguous "actions" class alone.
+        for child in doc.children(heading).to_vec() {
+            if copy_link_actions_widget(doc, heading, child) {
+                doc.remove(child);
+            }
+        }
         if !doc.query_selector_all_in_subtree(heading, "math").iter()
             .any(|&math| crate::footnotes::has_inline_mathml_tex(doc, math))
             && !notes.has_named_ref_in(doc, heading)
