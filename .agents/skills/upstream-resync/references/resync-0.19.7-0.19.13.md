@@ -14,7 +14,8 @@ Source range: `3e8bde9f5f855bc968e95837a750c5968a9fe639..aabdc3156a69a45a14fce20
 | Excluded from core: fetch/transcripts/live shadow DOM; transcript changes belong to separate extension owner | `057f934`, `97aa78b`, `d43f74c`, `37da908`, `9ccf69e` |
 | Open: extraction, selector, heading, picture source selection and code-scan parity | `54e23bb`, `06520f5`, `30886aa`, `f0007f9`, `b4241e9`, `13937e0`, `ba4b31b` |
 | Nested list and block-continuation adaptation | `32e7862`, `b9e7617`, `d5910a6` |
-| Open: LaTeXML, mixed numbering and guards | `f1353bb`, `023b44b`, `5777f59` |
+| Explicit LaTeXML and mixed footnote identity adaptation | `f1353bb`, `023b44b` |
+| Duplicate footnote collector guard adapted; separate fence guards open | `5777f59` |
 | Open: narrower Rust whitespace pass vs upstream full pass | `6774741`, `89e4c14`, `c861a6e` |
 | Open: compare fenced cleanup semantics; JS optimization not a direct Rust port | `b56ed24`, `d627939` |
 | Open: static API/retry/image-option behavior; live DOM mutations excluded | `6ca661f`, `f2957bb`, `d40f4bc`, `71feda6`, `0daeb53`, `fbddfe4` |
@@ -29,3 +30,6 @@ The gallery cluster adapts `3c7dcbe`, `f39c7c0`, `479a382`, `4fa4608` and the ca
 
 
 The list cluster adapts `32e7862`, `b9e7617`, and `d5910a6` in vendored htmd's list handling and `crates/defuddle/src/markdown.rs`. The targeted donor fixtures under `crates/defuddle/tests/fixtures/upstream-lists/` match the complete Markdown bodies (metadata envelope excluded) with nested depth, block blank lines and aligned fences intact. Defuddle opts into tab-stop list continuation formatting; default and faithful htmd behavior are unchanged. Mixed list kinds and ordered starts, malformed directly nested lists, wide ordered markers, nested tables, fenced literals and ordinary prose have focused controls. Neither the source baseline nor the full fixture snapshot advances.
+
+
+The explicit footnote cluster adapts `f1353bb` and `023b44b` and the footnote-ID guard portion of `5777f59`. Pinned donor fixtures under `crates/defuddle/tests/fixtures/upstream-footnotes/` cover LaTeXML note bodies (whole Markdown body, existing spacing before references), repeated LaTeXML references, mixed inline sidenote and linked hidden aside/list forms, and one definition found by two selectors. Explicit source identities are resolved before pruning; a deleted duplicate cannot authorize another ID. Preserve only the recognized note sources through pruning, remove unconsumed hidden wrappers, keep unrelated legacy numeric/citation behavior unchanged, and avoid namespace collisions. Reuse only the actual legacy-generated list node. Explicit Markdown body/section markers are admitted only for newly generated node identities; authored classes do not switch the renderer. Explicit MathML note TeX uses normal math formatting for ordinary formulas and inert code for markup-like/delimiter-breaking text. The separate inline-leading-fence cleanup from `5777f59` remains open. Neither upstream baseline nor broad fixture snapshot advances.

@@ -1582,3 +1582,230 @@ fn upstream_lists_after_colon_remain_nested() {
     }).expect("nested fixture parses");
     assert_eq!(result.content_markdown.as_deref().unwrap(), expected);
 }
+
+#[test]
+fn upstream_latexml_footnotes_preserve_bodies_and_references() {
+    let html = include_str!("fixtures/upstream-footnotes/footnotes--latexml-body.html");
+    let oracle = include_str!("fixtures/upstream-footnotes/footnotes--latexml-body.md");
+    // Existing Rust Markdown deliberately spaces references from preceding words.
+    let expected = oracle.split_once("\n```\n\n").unwrap().1.trim_end()
+        .replace("qualification[^1]", "qualification [^1]")
+        .replace("twice[^2]", "twice [^2]")
+        .replace("compared[^2]", "compared [^2]");
+    let result = defuddle::parse_html(html, defuddle::DefuddleOptions {
+        url: Some("https://example.org/article".into()),
+        separate_markdown: true,
+        ..Default::default()
+    }).expect("LaTeXML fixture parses");
+    assert_eq!(result.content_markdown.as_deref().unwrap(), expected, "{}", result.content);
+    assert_eq!(result.content.matches("id=\"fn:2\"").count(), 1);
+    assert!(result.content.contains("id=\"fnref:2-2\""), "{}", result.content);
+}
+
+#[test]
+fn upstream_mixed_footnote_styles_keep_each_identity() {
+    let cases = [
+        (r##"<p>Side<span class="sidenote-container"><span class="sidenote">Sidenote text</span></span> and list<sup id="fnref:1"><a href="#fn:1">1</a></sup>.</p><div class="footnotes"><ol><li id="fn:1"><p>List text <a href="#fnref:1">↩</a></p></li></ol></div>"##,
+         "Side [^1] and list [^2].\n\n[^1]: Sidenote text\n\n[^2]: List text"),
+        (r##"<p>A<span data-definition="note-a"><a href="#">*</a></span> B<sup id="fnref:b"><a href="#fn:b">1</a></sup> C<sup id="fnref:c"><a href="#fn:c">2</a></sup>.</p><aside id="note-a" style="display:none">Aside text</aside><div class="footnotes"><ol><li id="fn:b"><p>Note B</p></li><li id="fn:c"><p>Note C</p></li></ol></div>"##,
+         "A [^1] B [^2] C [^3].\n\n[^1]: Aside text\n\n[^2]: Note B\n\n[^3]: Note C"),
+        (r##"<p>Text<sup id="fnref:1"><a href="#fn:1">1</a></sup>.</p><div class="footnotes"><aside><ol start="1"><li id="fn:1">Only note</li></ol></aside></div>"##,
+         "Text [^1].\n\n[^1]: Only note"),
+    ];
+    for (body, expected) in cases {
+        let html = format!("<article>{body}</article>");
+        let result = defuddle::parse_html(&html, defuddle::DefuddleOptions {
+            url: Some("https://example.com/post".into()),
+            content_selector: Some("article".into()),
+            separate_markdown: true,
+            ..Default::default()
+        }).expect("mixed footnote fixture parses");
+        assert_eq!(result.content_markdown.as_deref().unwrap(), expected);
+    }
+}
+
+
+#[test]
+fn explicit_footnotes_reject_ambiguous_hidden_sources_and_preserve_distinct_bodies() {
+    let html = r##"<article>
+      <p>First<span class="ltx_note ltx_role_footnote"><sup class="ltx_note_mark">1</sup><span class="ltx_note_outer" hidden><span class="ltx_note_content">Shared label <a href="https://example.com/first">link</a><span hidden>Unrelated hidden lure</span><script>untrusted script</script><a href="javascript:alert(1)">safe text</a></span></span></span>.</p>
+      <p>Second<span class="ltx_note ltx_role_footnote"><sup class="ltx_note_mark">1</sup><span class="ltx_note_outer" style="display:none"><span class="ltx_note_content">Shared label <a href="https://example.com/second">link</a></span></span></span>.</p>
+      <p>Missing mark<span class="ltx_note ltx_role_footnote"><span class="ltx_note_outer" hidden><span class="ltx_note_content">Unnumbered note</span></span></span>.</p>
+      <p>Repeated missing mark<span class="ltx_note ltx_role_footnote"><span class="ltx_note_outer" hidden><span class="ltx_note_content">Unnumbered note</span></span></span>.</p>
+      <p>Conflicting<span data-definition="dup"><a href="#">*</a></span> Missing<span data-definition="missing"><a href="#">*</a></span>.</p>
+      <aside id="dup" style="display:none">Duplicate hidden first</aside>
+      <aside id="dup" style="display:none">Duplicate hidden second</aside>
+      <aside id="unreferenced" style="display:none">Unreferenced aside</aside>
+      <span class="ltx_note_outer" hidden>Unrelated hidden wrapper</span>
+      <p>Final ordinary prose.</p>
+    </article>"##;
+    let options = defuddle::DefuddleOptions {
+        url: Some("https://example.org/article".into()),
+        content_selector: Some("article".into()),
+        separate_markdown: true,
+        ..Default::default()
+    };
+    let result = defuddle::parse_html(html, options.clone()).expect("explicit note controls parse");
+    let md = result.content_markdown.as_deref().unwrap();
+    for line in ["First [^1].", "Second [^2].", "Missing mark [^3].", "Repeated missing mark [^4].",
+        "[^3]: Unnumbered note", "[^4]: Unnumbered note", "Final ordinary prose."] {
+        assert!(md.contains(line), "missing {line:?} in {md}");
+    }
+    assert!(md.contains("[link](https://example.com/first)"), "{md}");
+    assert!(md.contains("[link](https://example.com/second)"), "{md}");
+    assert!(md.contains("safe text"), "{md}");
+    for omitted in ["Unrelated hidden lure", "untrusted script", "javascript:", "Duplicate hidden first",
+        "Duplicate hidden second", "Unreferenced aside", "Unrelated hidden wrapper", "[^5]"] {
+        assert!(!md.contains(omitted) && !result.content.contains(omitted), "unexpected {omitted:?} in {md}");
+    }
+    let raw = defuddle::parse_html(html, defuddle::DefuddleOptions {
+        standardize: Some(false), ..options
+    }).expect("raw extraction");
+    assert!(!raw.content.contains("Shared label"), "{}", raw.content);
+    assert!(!raw.content.contains("Unnumbered note"), "{}", raw.content);
+}
+
+#[test]
+fn explicit_footnotes_never_bind_to_id_made_unique_by_pruning() {
+    let html = r##"<article>
+      <p>Text<span data-definition="ambiguous"><a href="#">*</a></span>.</p>
+      <aside id="ambiguous" style="display:none">Hidden ambiguous first</aside>
+      <aside id="ambiguous" class="callout" style="display:none">Hidden ambiguous second</aside>
+      <p>Other<sup id="fnref:x"><a href="#fn:x">1</a></sup>.</p>
+      <div class="footnotes"><ol><li id="fn:x">Visible orphan list</li></ol></div>
+      <nav id="fn:x">Pruned duplicate ID</nav>
+      <p>Final.</p>
+    </article>"##;
+    let result = defuddle::parse_html(html, defuddle::DefuddleOptions {
+        content_selector: Some("article".into()),
+        separate_markdown: true,
+        ..Default::default()
+    }).expect("ambiguous IDs parse");
+    let md = result.content_markdown.as_deref().unwrap();
+    assert!(!md.contains("[^1]:") && !md.contains("[^2]:"), "{md}");
+    assert!(!md.contains("Hidden ambiguous first"), "{md}");
+    assert!(!result.content.contains("defuddle-note-content"), "{}", result.content);
+}
+
+#[test]
+fn explicit_footnote_references_do_not_overwrite_legacy_numeric_notes() {
+    let html = r##"<article><p>Legacy<sup>1</sup> and new<span class="ltx_note ltx_role_footnote"><sup class="ltx_note_mark">1</sup><span class="ltx_note_outer" hidden><span class="ltx_note_content">New note</span></span></span>.</p><p class="footnote"><sup>1</sup> Classic note</p></article>"##;
+    let result = defuddle::parse_html(html, defuddle::DefuddleOptions {
+        content_selector: Some("article".into()),
+        separate_markdown: true,
+        ..Default::default()
+    }).expect("mixed legacy note parses");
+    let md = result.content_markdown.as_deref().unwrap();
+    assert!(md.contains("Legacy [^1] and new [^2]."), "{md}");
+    assert!(md.contains("[^1]: Classic note"), "{md}");
+    assert!(md.contains("[^2]: New note"), "{md}");
+    assert_eq!(result.content.matches(r#"id="footnotes""#).count(), 1, "{}", result.content);
+}
+
+
+#[test]
+fn explicit_note_math_text_cannot_create_active_markup() {
+    let html = r##"<article><p>Claim<span class="ltx_note ltx_role_footnote"><sup class="ltx_note_mark">1</sup><span class="ltx_note_outer" hidden><span class="ltx_note_content">Formula <math alttext="x &lt;img src=x onerror=alert(1)&gt; [bad](javascript:alert(1))"><mi>x</mi></math>.</span></span></span>.</p></article>"##;
+    let result = defuddle::parse_html(html, defuddle::DefuddleOptions {
+        content_selector: Some("article".into()),
+        separate_markdown: true,
+        ..Default::default()
+    }).expect("hostile math remains inert");
+    let md = result.content_markdown.as_deref().unwrap();
+    assert!(!result.content.contains("<img"), "{}", result.content);
+    let body = md.split_once("[^1]: Formula ").expect("formula definition").1;
+    assert!(body.starts_with('`') && body.ends_with("`."), "{md}");
+    assert!(body.contains("[bad](javascript:") && body.contains("<img src=x"), "{md}");
+    assert!(result.content.contains("<code>x &lt;img"), "{}", result.content);
+}
+
+
+#[test]
+fn explicit_note_math_inert_code_has_unambiguous_backtick_delimiters() {
+    let html = r##"<article><p>Ordinary <code>let x = 1</code> stays.</p><p>Claim<span class="ltx_note ltx_role_footnote"><sup class="ltx_note_mark">1</sup><span class="ltx_note_outer" hidden><span class="ltx_note_content">Formula <math alttext="`x$ [bad](javascript:alert(1))&#10;y``"><mi>x</mi></math>.</span></span></span>.</p></article>"##;
+    let result = defuddle::parse_html(html, defuddle::DefuddleOptions {
+        content_selector: Some("article".into()),
+        separate_markdown: true,
+        ..Default::default()
+    }).expect("literal fences in math text remain inert");
+    let md = result.content_markdown.as_deref().unwrap();
+    assert!(md.contains("Ordinary `let x = 1` stays."), "{md}");
+    let body = md.split_once("[^1]: Formula ").expect("formula definition").1;
+    assert!(body.starts_with("``` ") && body.ends_with(" ```."), "{md}");
+    assert_eq!(body.matches("```").count(), 2, "{md}");
+    assert!(body.contains("[bad](javascript:") && !body.contains('\n'), "{md}");
+}
+
+
+#[test]
+fn explicit_note_repeated_aside_refs_do_not_bind_a_different_note_style() {
+    let html = r##"<article><p>First<span data-definition="note-a"><a href="#">*</a></span> repeated<span data-definition="note-a"><a href="#">*</a></span> list<sup id="fnref:x"><a href="#fn:x">1</a></sup> invalid<span data-definition="fn:x"><a href="#">*</a></span>.</p><aside id="note-a" style="display:none">Aside content</aside><div class="footnotes"><ol><li id="fn:x">List content</li></ol></div></article>"##;
+    let result = defuddle::parse_html(html, defuddle::DefuddleOptions {
+        content_selector: Some("article".into()),
+        separate_markdown: true,
+        ..Default::default()
+    }).expect("mixed repeated aside");
+    let md = result.content_markdown.as_deref().unwrap();
+    assert!(md.contains("First [^1] repeated[^1] list[^2] invalid"), "{md}");
+    assert!(md.contains("[^1]: Aside content") && md.contains("[^2]: List content"), "{md}");
+    assert_eq!(md.matches("[^2]").count(), 2, "{md}");
+    assert!(result.content.contains(r#"id="fnref:1-2""#), "{}", result.content);
+}
+
+#[test]
+fn explicit_note_does_not_duplicate_unrelated_footnotes_id() {
+    let html = r##"<article><p id="footnotes">An unrelated heading-like label.</p><p>Claim<span class="ltx_note ltx_role_footnote"><sup class="ltx_note_mark">1</sup><span class="ltx_note_outer" hidden><span class="ltx_note_content">New note</span></span></span>.</p></article>"##;
+    let result = defuddle::parse_html(html, defuddle::DefuddleOptions {
+        content_selector: Some("article".into()),
+        separate_markdown: true,
+        ..Default::default()
+    }).expect("unrelated id remains unrelated");
+    let md = result.content_markdown.as_deref().unwrap();
+    assert!(md.contains("An unrelated heading-like label.") && md.contains("[^1]: New note"), "{md}");
+    assert_eq!(result.content.matches(r#"id="footnotes""#).count(), 1, "{}", result.content);
+}
+
+#[test]
+fn explicit_note_does_not_repurpose_authored_footnotes_list() {
+    let html = r##"<article><div id="footnotes"><ol><li>Ordinary first</li><li>Ordinary second</li></ol></div><p>Claim<span class="ltx_note ltx_role_footnote"><sup class="ltx_note_mark">1</sup><span class="ltx_note_outer" hidden><span class="ltx_note_content">New note</span></span></span>.</p></article>"##;
+    let result = defuddle::parse_html(html, defuddle::DefuddleOptions {
+        content_selector: Some("article".into()),
+        separate_markdown: true,
+        ..Default::default()
+    }).expect("authored list remains independent");
+    let md = result.content_markdown.as_deref().unwrap();
+    assert!(md.contains("1. Ordinary first\n2. Ordinary second"), "{md}");
+    assert!(md.contains("[^1]: New note"), "{md}");
+    assert!(result.content.contains(r#"<div id="footnotes"><ol><li>Ordinary first</li><li>Ordinary second</li></ol></div>"#), "{}", result.content);
+    assert_eq!(result.content.matches(r#"id="footnotes""#).count(), 1);
+    assert_eq!(result.content.matches(r#"class="defuddle-explicit-footnotes""#).count(), 1);
+}
+
+#[test]
+fn only_actual_generated_note_markers_enable_special_markdown() {
+    let html = r##"<article>
+      <div class="defuddle-explicit-footnotes"><ol><li id="fn:77">Authored fake list</li></ol></div>
+      <div id="footnotes"><ol><li id="fn:4"><div class="defuddle-note-content"><span class="math math-inline">literal</span></div></li></ol></div>
+      <p>Claim<span class="ltx_note ltx_role_footnote"><sup class="ltx_note_mark">1</sup><span class="ltx_note_outer" hidden><span class="ltx_note_content">New note</span></span></span>.</p>
+    </article>"##;
+    let options = defuddle::DefuddleOptions {
+        content_selector: Some("article".into()),
+        separate_markdown: true,
+        ..Default::default()
+    };
+    let result = defuddle::parse_html(html, options.clone()).expect("actual and authored markers");
+    let md = result.content_markdown.as_deref().unwrap();
+    assert!(md.contains("1. Authored fake list") && !md.contains("[^77]:"), "{md}");
+    // The authored ID already had the preexisting legacy renderer; the
+    // authored body class must not switch that legacy body to math rendering.
+    assert!(md.contains("[^4]: literal") && !md.contains("[^4]: $literal$"), "{md}");
+    assert!(md.contains("[^78]: New note"), "{md}");
+    assert!(result.content.contains(r#"class="defuddle-explicit-footnotes""#), "{}", result.content);
+    assert!(result.content.contains(r#"id="fn:77""#), "{}", result.content);
+    let raw = defuddle::parse_html(html, defuddle::DefuddleOptions {
+        standardize: Some(false), ..options
+    }).expect("raw authored marker extraction");
+    let raw_md = raw.content_markdown.as_deref().unwrap();
+    assert!(raw_md.contains("1. Authored fake list") && !raw_md.contains("[^77]:"), "{raw_md}");
+    assert!(raw_md.contains("[^4]: literal") && !raw_md.contains("[^4]: $literal$"), "{raw_md}");
+}

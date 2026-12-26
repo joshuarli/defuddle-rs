@@ -34,7 +34,11 @@ pub(crate) fn standardize_content(
     content_id: NodeId,
     metadata_title: &str,
     local_images: Option<&rustc_hash::FxHashMap<String, String>>,
-) {
+    note_sources: &crate::footnotes::NoteSources,
+) -> crate::footnotes::NoteOutput {
+    // Capture explicit note bodies before generic whitespace/wrapper cleanup
+    // can discard meaningful LaTeXML math spacing or source identities.
+    let explicit_notes = crate::footnotes::collect_explicit_notes(doc, content_id, note_sources);
     // Step order matches TypeScript standardizeContent()
     standardize_drop_caps(doc, content_id);
     standardize_spaces(doc, content_id);
@@ -53,7 +57,8 @@ pub(crate) fn standardize_content(
     flatten_definition_lists(doc, content_id);
     flatten_wrapper_elements(doc, content_id);
     remove_permalink_anchors(doc, content_id);
-    crate::footnotes::standardize_footnotes(doc, content_id);
+    let legacy_list = crate::footnotes::standardize_footnotes(doc, content_id);
+    let note_output = crate::footnotes::finish_explicit_notes(doc, content_id, explicit_notes, legacy_list);
     recover_noscript_images(doc, content_id);
     recover_lazy_images(doc, content_id, local_images);
     strip_unwanted_attributes(doc, content_id);
@@ -77,7 +82,8 @@ pub(crate) fn standardize_content(
     remove_orphaned_dividers(doc, content_id);
     convert_embedded_elements(doc, content_id);
     strip_extra_br_elements(doc, content_id);
-    remove_empty_lines(doc, content_id);
+    remove_empty_lines(doc, content_id, &note_output.bodies);
+    note_output
 }
 
 /// Apply the attribute and spacer cleanup that is safe for HTML already built

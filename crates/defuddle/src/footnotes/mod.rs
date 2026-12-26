@@ -8,6 +8,9 @@ use crate::dom::{Document, NodeId};
 use rustc_hash::FxHashMap;
 use std::sync::OnceLock;
 
+mod inline;
+pub(crate) use inline::{NoteOutput, NoteSources, collect as collect_explicit_notes, finish as finish_explicit_notes, retain_note_sources};
+
 /// Footnote heading regex — matches headings that delimit footnote sections.
 /// Also matches compound headings like "References and notes".
 const FOOTNOTE_SECTION_RE: &str =
@@ -49,7 +52,7 @@ const INLINE_REF_SELECTORS: &[&str] = &[
     "a.footnote[href^=\"#\"]",
 ];
 
-pub(crate) fn standardize_footnotes(doc: &mut Document, content_id: NodeId) {
+pub(crate) fn standardize_footnotes(doc: &mut Document, content_id: NodeId) -> Option<NodeId> {
     let mut definitions: FxHashMap<usize, String> = FxHashMap::default();
     let mut anchor_keys = collect_anchor_definitions(doc, content_id, &mut definitions);
     anchor_keys.extend(collect_labeled_section_keys(doc));
@@ -177,7 +180,7 @@ pub(crate) fn standardize_footnotes(doc: &mut Document, content_id: NodeId) {
     }
 
     if ref_count == 0 {
-        return;
+        return None;
     }
 
     // Phase 2: Collect definitions from various formats
@@ -191,7 +194,7 @@ pub(crate) fn standardize_footnotes(doc: &mut Document, content_id: NodeId) {
     collect_p_class_defs(doc, content_id, &mut definitions);
 
     if definitions.is_empty() {
-        return;
+        return None;
     }
 
     // Phase 3: Build unified <div id="footnotes"><ol>...</ol></div>
@@ -207,7 +210,11 @@ pub(crate) fn standardize_footnotes(doc: &mut Document, content_id: NodeId) {
     ol_html.push_str("</ol>\n</div>");
 
     // Append footnote list after the content_id
+    let before = doc.children(content_id).len();
     doc.append_html(content_id, &ol_html);
+    let generated_list = doc.children(content_id).get(before).copied().and_then(|section| {
+        doc.children(section).iter().copied().find(|&id| doc.tag_name_is(id, "ol"))
+    });
 
     // Phase 4: Convert inline refs to sup with anchor
     let google_refs = doc
@@ -335,6 +342,7 @@ pub(crate) fn standardize_footnotes(doc: &mut Document, content_id: NodeId) {
     {
         doc.unwrap(sup_id);
     }
+    generated_list
 }
 
 fn collect_google_docs_defs(
@@ -1102,7 +1110,7 @@ mod tests {
             .copied()
             .expect("article root");
 
-        standardize_footnotes(&mut doc, root);
+        let _ = standardize_footnotes(&mut doc, root);
 
         let html = doc.outer_html(root);
         assert!(html.contains("href=\"#fn:1\""));
@@ -1131,7 +1139,7 @@ mod tests {
         );
         let root = doc.root();
 
-        standardize_footnotes(&mut doc, root);
+        let _ = standardize_footnotes(&mut doc, root);
 
         let html = doc.outer_html(root);
         assert!(html.contains("href=\"#fn:2\">2</a>"));

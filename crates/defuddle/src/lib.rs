@@ -568,6 +568,11 @@ fn parse_internal_once(
         standardize::convert_alert_elements(&mut doc)
     });
 
+    // Preserve only recognized, referenced note sources until standardization.
+    let protected_notes = content_id.filter(|_| config.do_standardize)
+        .map(|content| footnotes::retain_note_sources(&doc, content))
+        .unwrap_or_default();
+
     // Then apply removals
     if config.remove_exact || config.remove_partial {
         diagnostics.measure("selector removal", || {
@@ -577,6 +582,7 @@ fn parse_internal_once(
                     config.remove_exact,
                     config.remove_partial,
                     content,
+                    &protected_notes.retained,
                 );
             } else {
                 pipeline::remove_by_selector(&mut doc, config.remove_exact, config.remove_partial);
@@ -584,17 +590,22 @@ fn parse_internal_once(
         });
     }
 
-    if config.remove_hidden {
+    let retained_hidden_notes = if config.remove_hidden {
         diagnostics.measure("hidden removal", || {
-            pipeline::remove_hidden_elements(&mut doc)
-        });
-    }
+            pipeline::remove_hidden_elements(
+                &mut doc,
+                &protected_notes.retained,
+            )
+        })
+    } else {
+        Vec::new()
+    };
 
     if let Some(content) = content_id {
         // Remove low-scoring blocks based on link density
         if config.remove_low_scoring {
             diagnostics.measure("generic scoring", || {
-                pipeline::score_and_remove(&mut doc, content)
+                pipeline::score_and_remove(&mut doc, content, &protected_notes.retained)
             });
         }
 
@@ -624,11 +635,22 @@ fn parse_internal_once(
             standardize::resolve_urls(&mut doc, content, config.page_url, config.local_images.is_some())
         });
 
-        if config.do_standardize {
+        let note_output = if config.do_standardize {
             diagnostics.measure("standardize", || {
-                standardize::standardize_content(&mut doc, content, &config.metadata.title, config.local_images);
+                let note_output = standardize::standardize_content(&mut doc, content, &config.metadata.title, config.local_images, &protected_notes);
                 standardize::resolve_urls(&mut doc, content, config.page_url, config.local_images.is_some());
-            });
+                note_output
+            })
+        } else {
+            footnotes::NoteOutput::default()
+        };
+
+        // Recognized hidden note wrappers were retained only for the note
+        // collector; anything it did not consume remains hidden and is removed.
+        for id in retained_hidden_notes {
+            if !doc.is_removed(id) {
+                doc.remove(id);
+            }
         }
 
         if let Some(images) = config.local_images {
@@ -647,6 +669,7 @@ fn parse_internal_once(
                 &mut doc,
                 content,
                 Some(extracted_html.as_str()),
+                &note_output,
                 diagnostics,
             );
             let markdown = markdown::normalize_origin_links(&markdown_raw);
