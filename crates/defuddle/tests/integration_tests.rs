@@ -1809,3 +1809,100 @@ fn only_actual_generated_note_markers_enable_special_markdown() {
     assert!(raw_md.contains("1. Authored fake list") && !raw_md.contains("[^77]:"), "{raw_md}");
     assert!(raw_md.contains("[^4]: literal") && !raw_md.contains("[^4]: $literal$"), "{raw_md}");
 }
+
+#[test]
+fn upstream_chroma_line_number_tables_preserve_complete_code() {
+    let html = include_str!("fixtures/upstream-chroma/code-blocks--chroma-linenums.html");
+    let oracle = include_str!("fixtures/upstream-chroma/code-blocks--chroma-linenums.md");
+    let expected = oracle.split_once("\n```\n\n").unwrap().1.trim_end();
+    let result = defuddle::parse_html(html, defuddle::DefuddleOptions {
+        separate_markdown: true,
+        ..Default::default()
+    }).expect("Chroma fixture parses");
+    assert_eq!(result.content_markdown.as_deref().unwrap(), expected, "{}", result.content);
+    assert!(!result.content.contains("<table"), "{}", result.content);
+    assert!(result.content.contains(r#"class="language-cpp""#));
+    assert!(result.content.contains(r#"class="language-nasm""#));
+    assert!(result.content.contains("[](</span>"), "{}", result.content);
+}
+
+#[test]
+fn chroma_table_extraction_preserves_line_offsets_blanks_and_data_tables() {
+    let cases = [
+        (r#"<div class="chroma"><table class="lntable"><tr><td class="lntd"><pre class="chroma"><code><span class="lnt">10
+</span><span class="lnt">11
+</span><span class="lnt">12
+</span></code></pre></td><td class="lntd"><pre class="chroma"><code class="language-rust"><span class="line">let a = 1;
+</span><span class="line">
+</span><span class="line">    a + 2
+</span></code></pre></td></tr></table></div>"#, true),
+        (r#"<table><tr><th>Number</th><th>Code data</th></tr><tr><td><pre><code>1
+2</code></pre></td><td><pre><code>first
+second</code></pre></td></tr></table>"#, false),
+        (r#"<div class="chroma"><table class="lntable"><tr><td class="lntd"><pre class="chroma"><code><span class="lnt">1
+</span><span class="lnt">3
+</span></code></pre></td><td class="lntd"><pre class="chroma"><code>first
+second</code></pre></td></tr></table></div>"#, false),
+        (r#"<div class="chroma"><table class="lntable"><tr><td class="lntd"><pre class="chroma"><code><span class="lnt">1
+</span><span class="lnt">2
+</span></code></pre></td><td class="lntd"><pre class="chroma"><code>first
+second</code></pre><p>Authored annotation</p></td></tr></table></div>"#, false),
+        (r#"<div class="chroma"><table class="lntable"><tr><td class="lntd"><pre class="chroma"><code><span class="lnt">1
+</span><span class="lnt">2
+</span><span class="lnt">3
+</span></code></pre></td><td class="lntd"><pre class="chroma"><code>first
+second</code></pre></td></tr></table></div>"#, false),
+    ];
+    for (body, unwrapped) in cases {
+        let html = format!("<article><p>Before.</p>{body}<p>After <a href='https://example.org/link'>link</a>.</p></article>");
+        let result = defuddle::parse_html(&html, defuddle::DefuddleOptions {
+            content_selector: Some("article".into()),
+            separate_markdown: true,
+            ..Default::default()
+        }).expect("table boundary parses");
+        let md = result.content_markdown.as_deref().unwrap();
+        assert_eq!(!result.content.contains("<table"), unwrapped, "{}", result.content);
+        assert!(md.contains("Before.") && md.contains("After [link](https://example.org/link)."), "{md}");
+        if unwrapped {
+            assert!(md.contains("```rust\nlet a = 1;\n\n    a + 2\n```"), "{md}");
+            assert!(!result.content.contains(r#"class="lnt""#), "{}", result.content);
+        } else {
+            assert!(md.contains("first") && md.contains("second"), "{md}");
+        }
+    }
+}
+
+#[test]
+fn chroma_does_not_discard_authored_gutter_or_wrapper_metadata() {
+    let template = r#"<article><p>Before.</p><div class="chroma"><table class="lntable"><tr><td class="lntd"><pre class="chroma"><code><span class="lnt">1
+</span><span class="lnt">2
+</span></code></pre></td><td class="lntd"><pre class="chroma"><code class="language-rust"><span class="line">first
+</span><span class="line">second
+</span></code></pre></td></tr></table></div><p>After.</p></article>"#;
+    let positive = defuddle::parse_html(template, defuddle::DefuddleOptions {
+        content_selector: Some("article".into()),
+        separate_markdown: true,
+        ..Default::default()
+    }).expect("genuine generator table parses");
+    assert!(!positive.content.contains("<table"), "{}", positive.content);
+    let cases = [
+        (template.replacen(r#""lnt">1"#, r#""lnt">+1"#, 1), "+1"),
+        (template.replacen(r#""lnt">1"#, r#""lnt">1&nbsp;"#, 1), "1"),
+        (template.replacen(r#"class="lnt">1"#, r#"class="lnt" title="Authored gutter">1"#, 1), "Authored gutter"),
+        (template.replacen(r#"class="lntable""#, r#"class="lntable" aria-label="Authored table""#, 1), "Authored table"),
+        (template.replacen(r#"class="lntd""#, r#"class="lntd" id="authored-gutter""#, 1), "authored-gutter"),
+        (template.replacen("1\n</span>", "1</span>", 1), "first"),
+        (template.replace(r#"<span class="line">"#, "<span>"), "second"),
+        (template.replacen(r#""lnt">2"#, r#""lnt">3"#, 1), "3"),
+        (template.replace("<span class=\"lnt\">2\n</span>", ""), "second"),
+        (template.replace("second\n</span></code></pre></td>", "second\n</span></code></pre><p>Authored sibling</p></td>"), "Authored sibling"),
+    ];
+    for (html, retained) in cases {
+        let result = defuddle::parse_html(&html, defuddle::DefuddleOptions {
+            content_selector: Some("article".into()),
+            separate_markdown: true,
+            ..Default::default()
+        }).expect("authored table parses");
+        assert!(result.content.contains("<table") && result.content.contains(retained), "{}", result.content);
+    }
+}
