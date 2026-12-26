@@ -670,6 +670,7 @@ fn parse_internal_once(
                 content,
                 Some(extracted_html.as_str()),
                 &note_output,
+                config.do_standardize,
                 diagnostics,
             );
             let markdown = markdown::normalize_origin_links(&markdown_raw);

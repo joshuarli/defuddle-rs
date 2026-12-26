@@ -6,6 +6,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 const LATEXML: &str = "span.ltx_note.ltx_role_footnote";
 const SIDENOTE: &str = "span.sidenote-container";
 const ASIDE_REF: &str = "span[data-definition]";
+const NAMED_LIST_REF: &str = "sup.footnote-reference > a[role=\"doc-noteref\"][href^=\"#\"]";
 
 fn class(doc: &Document, id: NodeId, value: &str) -> bool {
     doc.get_attr(id, "class")
@@ -68,6 +69,22 @@ pub(crate) struct NoteSources {
     sides: Vec<NodeId>,
     aside_refs: Vec<NodeId>,
     list_items: Vec<NodeId>,
+    // The explicit role and original unique target, not a matching numeric
+    // marker or an arbitrary link to a similarly named list entry.
+    named_list_refs: FxHashMap<NodeId, NodeId>,
+    pub(crate) named_ref_nodes: FxHashSet<NodeId>,
+}
+
+impl NoteSources {
+    pub(crate) fn has_named_ref_in(&self, doc: &Document, heading: NodeId) -> bool {
+        self.named_ref_nodes.iter().any(|&node| {
+            !doc.is_removed(node) && doc.contains(heading, node)
+        })
+    }
+
+    pub(crate) fn contains_original_id(&self, id: &str) -> bool {
+        self.ids.contains_key(id)
+    }
 }
 
 pub(crate) fn retain_note_sources(doc: &Document, content: NodeId) -> NoteSources {
@@ -75,6 +92,7 @@ pub(crate) fn retain_note_sources(doc: &Document, content: NodeId) -> NoteSource
     let sides = doc.query_selector_all_in_subtree(content, SIDENOTE);
     let aside_refs = doc.query_selector_all_in_subtree(content, ASIDE_REF);
     let list_items = doc.query_selector_all_in_subtree(content, ".footnotes li[id^=\"fn:\"]");
+    let named_refs = doc.query_selector_all_in_subtree(content, NAMED_LIST_REF);
     let mut retained = FxHashSet::default();
     for &note in &latex {
         if doc.has_closest(note, &["pre", "code"]) {
@@ -85,11 +103,35 @@ pub(crate) fn retain_note_sources(doc: &Document, content: NodeId) -> NoteSource
             retained.insert(body);
         }
     }
-    let ids = if aside_refs.is_empty() && list_items.is_empty() {
+    let ids = if aside_refs.is_empty() && list_items.is_empty() && named_refs.is_empty() {
         FxHashMap::default()
     } else {
         unique_ids(doc)
     };
+    let mut named_list_refs = FxHashMap::default();
+    let mut named_ref_nodes = FxHashSet::default();
+    for reference in named_refs {
+        if doc.has_closest(reference, &["pre", "code"]) { continue; }
+        let Some(id) = doc.get_attr(reference, "href").and_then(|href| href.strip_prefix('#')) else { continue };
+        // Only wholly named targets here: retain preexisting numeric and
+        // canonical namespace handling rather than reinterpreting them.
+        if id.is_empty() || id.bytes().any(|byte| byte.is_ascii_digit())
+            || id.starts_with("fn:") || id.starts_with("fnref:") || id == "footnotes"
+        {
+            continue;
+        }
+        named_ref_nodes.insert(reference);
+        if let Some(parent) = doc.parent(reference) {
+            named_ref_nodes.insert(parent);
+        }
+        let Some(body) = ids.get(id).copied().flatten() else { continue; };
+        let Some(list) = doc.parent(body).filter(|&node| doc.tag_name_is(node, "ol")) else { continue; };
+        if doc.tag_name_is(body, "li") && doc.contains(content, body)
+            && doc.closest(list, ".footnotes").is_some() && !doc.contains(body, reference)
+        {
+            named_list_refs.insert(reference, body);
+        }
+    }
     if !aside_refs.is_empty() {
         for &reference in &aside_refs {
             if doc.has_closest(reference, &["pre", "code"]) {
@@ -119,7 +161,7 @@ pub(crate) fn retain_note_sources(doc: &Document, content: NodeId) -> NoteSource
             }
         }
     }
-    NoteSources { retained, ids, latex, sides, aside_refs, list_items }
+    NoteSources { retained, ids, latex, sides, aside_refs, list_items, named_list_refs, named_ref_nodes }
 }
 
 #[derive(Eq, Hash, PartialEq)]
@@ -133,15 +175,26 @@ enum Identity {
 pub(crate) struct Note {
     html: String,
     references: Vec<NodeId>,
+    source_anchor: Option<String>,
 }
 
-fn note_math(doc: &mut Document, body: NodeId) {
+fn mathml_tex(doc: &Document, math: NodeId) -> Option<String> {
+    doc.get_attr(math, "alttext").map(str::to_owned).filter(|text| !text.trim().is_empty())
+        .or_else(|| doc.query_selector_all_in_subtree(math, "annotation").into_iter()
+            .find(|&id| doc.get_attr(id, "encoding") == Some("application/x-tex"))
+            .map(|id| doc.text_content(id)))
+        .filter(|text| !text.trim().is_empty())
+}
+
+pub(crate) fn has_inline_mathml_tex(doc: &Document, math: NodeId) -> bool {
+    doc.get_attr(math, "display") != Some("block") && mathml_tex(doc, math).is_some()
+}
+
+pub(crate) fn normalize_mathml_for_markdown(doc: &mut Document, body: NodeId) -> bool {
+    let mut changed = false;
     for math in doc.query_selector_all_in_subtree(body, "math") {
-        let tex = doc.get_attr(math, "alttext").map(str::to_owned).filter(|text| !text.trim().is_empty())
-            .or_else(|| doc.query_selector_all_in_subtree(math, "annotation").into_iter()
-                .find(|&id| doc.get_attr(id, "encoding") == Some("application/x-tex"))
-                .map(|id| doc.text_content(id)));
-        let Some(tex) = tex.filter(|text| !text.trim().is_empty()) else { continue };
+        if doc.is_removed(math) { continue; }
+        let Some(tex) = mathml_tex(doc, math) else { continue };
         let Some(parent) = doc.parent(math) else { continue };
         let class = if doc.get_attr(math, "display") == Some("block") {
             "math math-display"
@@ -155,7 +208,8 @@ fn note_math(doc: &mut Document, body: NodeId) {
         let inert = tex.contains("](") || tex.contains(['`', '$'])
             || (tex.contains('<') && tex.contains('>'))
             || lower.contains("javascript:") || lower.contains("data:")
-            || lower.contains("://");
+            || lower.contains("://")
+            || (class == "math math-inline" && tex.trim().contains(['\r', '\n']));
         let replacement = if inert {
             doc.create_element(parent, "code", &[])
         } else {
@@ -169,7 +223,9 @@ fn note_math(doc: &mut Document, body: NodeId) {
             doc.append_text(replacement, tex.trim());
         }
         doc.replace_with_node(math, replacement);
+        changed = true;
     }
+    changed
 }
 
 fn strip_backrefs(doc: &mut Document, body: NodeId) {
@@ -209,7 +265,7 @@ fn add_ref(
             return;
         }
         let index = notes.len();
-        notes.push(Note { html, references: Vec::new() });
+        notes.push(Note { html, references: Vec::new(), source_anchor: None });
         groups.insert(identity, index);
         index
     };
@@ -219,7 +275,9 @@ fn add_ref(
 }
 
 pub(crate) fn collect(doc: &mut Document, content: NodeId, sources: &NoteSources) -> Vec<Note> {
-    if sources.latex.is_empty() && sources.sides.is_empty() && sources.aside_refs.is_empty() && sources.list_items.is_empty() {
+    if sources.latex.is_empty() && sources.sides.is_empty() && sources.aside_refs.is_empty()
+        && sources.list_items.is_empty() && sources.named_list_refs.is_empty()
+    {
         return Vec::new();
     }
     let ids = &sources.ids;
@@ -252,7 +310,7 @@ pub(crate) fn collect(doc: &mut Document, content: NodeId, sources: &NoteSources
             for label in doc.query_selector_all_in_subtree(body, ".ltx_note_mark, .ltx_tag_note") {
                 doc.remove(label);
             }
-            note_math(doc, body);
+            normalize_mathml_for_markdown(doc, body);
             let html = doc.inner_html(body).trim().to_owned();
             let key = if mark.is_empty() {
                 Identity::Inline(node)
@@ -265,7 +323,7 @@ pub(crate) fn collect(doc: &mut Document, content: NodeId, sources: &NoteSources
         } else if sides.contains(&node) {
             let Some(body) = doc.children(node).iter().copied()
                 .find(|&id| class(doc, id, "sidenote")) else { continue };
-            note_math(doc, body);
+            normalize_mathml_for_markdown(doc, body);
             let html = doc.inner_html(body).trim().to_owned();
             add_ref(doc, node, Identity::Inline(node), html, &mut groups, &mut notes);
         } else if aside_refs.contains(&node) {
@@ -276,7 +334,7 @@ pub(crate) fn collect(doc: &mut Document, content: NodeId, sources: &NoteSources
                     .filter(|&body| groups.contains_key(&Identity::Aside(body))))
             else { continue };
             if !groups.contains_key(&Identity::Aside(body)) {
-                note_math(doc, body);
+                normalize_mathml_for_markdown(doc, body);
             }
             let html = doc.inner_html(body).trim().to_owned();
             add_ref(doc, node, Identity::Aside(body), html, &mut groups, &mut notes);
@@ -284,16 +342,23 @@ pub(crate) fn collect(doc: &mut Document, content: NodeId, sources: &NoteSources
                 doc.remove(body);
             }
         } else if doc.tag_name_is(node, "a") {
-            let Some(body) = doc.get_attr(node, "href").and_then(|href| href.strip_prefix('#'))
-                .and_then(|key| list_defs.get(key)).copied() else { continue };
+            let Some(body) = sources.named_list_refs.get(&node).copied()
+                .or_else(|| doc.get_attr(node, "href").and_then(|href| href.strip_prefix('#'))
+                    .and_then(|key| list_defs.get(key)).copied()) else { continue };
             if doc.contains(body, node) { continue; }
+            if doc.is_removed(body) && !groups.contains_key(&Identity::List(body)) { continue; }
             if !groups.contains_key(&Identity::List(body)) {
                 strip_backrefs(doc, body);
-                note_math(doc, body);
+                normalize_mathml_for_markdown(doc, body);
             }
             let html = doc.inner_html(body).trim().to_owned();
             let target = reference_node(doc, node);
             add_ref(doc, target, Identity::List(body), html, &mut groups, &mut notes);
+            if sources.named_list_refs.contains_key(&node)
+                && let Some(&index) = groups.get(&Identity::List(body))
+            {
+                notes[index].source_anchor = doc.get_attr(body, "id").map(str::to_owned);
+            }
             if groups.contains_key(&Identity::List(body)) && !doc.is_removed(body) {
                 doc.remove(body);
             }
@@ -333,8 +398,11 @@ pub(crate) fn finish(doc: &mut Document, content: NodeId, notes: Vec<Note>, lega
             number = number.checked_add(1).unwrap_or(1);
         }
         used.insert(number);
+        // The original unique named anchor remains usable by ordinary links
+        // in the extracted HTML, without promoting those links to citations.
+        let alias = note.source_anchor.map(|id| format!(" id=\"{}\"", crate::content_utils::escape_html(&id))).unwrap_or_default();
         definitions.push_str(&format!(
-            "<li id=\"fn:{number}\"><div class=\"defuddle-note-content\">{}</div>", note.html
+            "<li id=\"fn:{number}\"><div class=\"defuddle-note-content\"{alias}>{}</div>", note.html
         ));
         for (index, reference) in live.into_iter().enumerate() {
             let id = if index == 0 { format!("fnref:{number}") }

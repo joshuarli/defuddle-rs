@@ -9,7 +9,7 @@ use rustc_hash::FxHashMap;
 use std::sync::OnceLock;
 
 mod inline;
-pub(crate) use inline::{NoteOutput, NoteSources, collect as collect_explicit_notes, finish as finish_explicit_notes, retain_note_sources};
+pub(crate) use inline::{NoteOutput, NoteSources, collect as collect_explicit_notes, finish as finish_explicit_notes, retain_note_sources, normalize_mathml_for_markdown, has_inline_mathml_tex};
 
 /// Footnote heading regex — matches headings that delimit footnote sections.
 /// Also matches compound headings like "References and notes".
@@ -52,13 +52,16 @@ const INLINE_REF_SELECTORS: &[&str] = &[
     "a.footnote[href^=\"#\"]",
 ];
 
-pub(crate) fn standardize_footnotes(doc: &mut Document, content_id: NodeId) -> Option<NodeId> {
+pub(crate) fn standardize_footnotes(
+    doc: &mut Document, content_id: NodeId, named_refs: &rustc_hash::FxHashSet<NodeId>,
+) -> Option<NodeId> {
     let mut definitions: FxHashMap<usize, String> = FxHashMap::default();
     let mut anchor_keys = collect_anchor_definitions(doc, content_id, &mut definitions);
     anchor_keys.extend(collect_labeled_section_keys(doc));
     anchor_keys.extend(collect_br_separated_defs(doc, content_id, &mut definitions));
 
     for anchor_id in doc.query_selector_all_in_subtree(content_id, "a") {
+        if named_refs.contains(&anchor_id) { continue; }
         let Some(href) = doc.get_attr(anchor_id, "href") else {
             continue;
         };
@@ -72,7 +75,7 @@ pub(crate) fn standardize_footnotes(doc: &mut Document, content_id: NodeId) -> O
     let mut ref_count = doc
         .query_selector_all_in_subtree(content_id, "a")
         .iter()
-        .filter(|id| doc.get_attr(**id, "data-fn-ref").is_some())
+        .filter(|id| !named_refs.contains(*id) && doc.get_attr(**id, "data-fn-ref").is_some())
         .count();
     let special_refs = doc
         .query_selector_all_in_subtree(content_id, "*")
@@ -85,6 +88,7 @@ pub(crate) fn standardize_footnotes(doc: &mut Document, content_id: NodeId) -> O
         })
         .collect::<Vec<_>>();
     for id in special_refs {
+        if named_refs.contains(&id) { continue; }
         ref_count += 1;
         doc.set_attr(id, "data-fn-ref", &ref_count.to_string());
     }
@@ -96,6 +100,7 @@ pub(crate) fn standardize_footnotes(doc: &mut Document, content_id: NodeId) -> O
         })
         .collect::<Vec<_>>();
     for sup_id in wp_refs {
+        if named_refs.contains(&sup_id) { continue; }
         ref_count += 1;
         doc.set_attr(sup_id, "data-fn-ref", &ref_count.to_string());
         for anchor_id in doc.query_selector_all_in_subtree(sup_id, "a") {
@@ -106,7 +111,7 @@ pub(crate) fn standardize_footnotes(doc: &mut Document, content_id: NodeId) -> O
         .query_selector_all_in_subtree(content_id, "a")
         .into_iter()
         .filter(|id| {
-            doc.get_attr(*id, "data-fn-ref").is_some()
+            !named_refs.contains(id) && doc.get_attr(*id, "data-fn-ref").is_some()
                 && !doc
                     .closest(*id, "sup")
                     .is_some_and(|sup| doc.get_attr(sup, "data-fn").is_some())
@@ -147,7 +152,7 @@ pub(crate) fn standardize_footnotes(doc: &mut Document, content_id: NodeId) -> O
         }
         let els = doc.query_selector_all_in_subtree(content_id, selector);
         for el_id in els {
-            if doc.has_closest(el_id, &["pre", "code"]) {
+            if named_refs.contains(&el_id) || doc.has_closest(el_id, &["pre", "code"]) {
                 continue;
             }
             if doc.get_attr(el_id, "data-fn-ref").is_some() {
@@ -163,7 +168,7 @@ pub(crate) fn standardize_footnotes(doc: &mut Document, content_id: NodeId) -> O
         .get_or_init(|| regex_lite::Regex::new(r"^\[?\(?(\d{1,4})\)?\]?$").unwrap());
     let bare_sups = doc.query_selector_all_in_subtree(content_id, "sup");
     for sup_id in bare_sups {
-        if doc.has_closest(sup_id, &["pre", "code"]) {
+        if named_refs.contains(&sup_id) || doc.has_closest(sup_id, &["pre", "code"]) {
             continue;
         }
         if doc.has_closest(sup_id, &["p.footnote", "p.footnotes", "li.footnote"]) {
@@ -227,6 +232,7 @@ pub(crate) fn standardize_footnotes(doc: &mut Document, content_id: NodeId) -> O
         })
         .collect::<Vec<_>>();
     for (id, num) in google_refs {
+        if named_refs.contains(&id) { continue; }
         if definitions.contains_key(&num) {
             doc.replace_with_html(
                 id,
@@ -245,6 +251,7 @@ pub(crate) fn standardize_footnotes(doc: &mut Document, content_id: NodeId) -> O
         })
         .collect::<Vec<_>>();
     for id in special_refs {
+        if named_refs.contains(&id) { continue; }
         let Some(num_str) = doc.get_attr(id, "data-fn-ref") else {
             continue;
         };
@@ -267,6 +274,7 @@ pub(crate) fn standardize_footnotes(doc: &mut Document, content_id: NodeId) -> O
         })
         .collect::<Vec<_>>();
     for sup_id in wp_refs {
+        if named_refs.contains(&sup_id) { continue; }
         let Some(num_str) = doc.get_attr(sup_id, "data-fn-ref") else {
             continue;
         };
@@ -288,7 +296,7 @@ pub(crate) fn standardize_footnotes(doc: &mut Document, content_id: NodeId) -> O
         }
         let els = doc.query_selector_all_in_subtree(content_id, selector);
         for el_id in els {
-            if doc.get_attr(el_id, "data-fn-done").is_some() {
+            if named_refs.contains(&el_id) || doc.get_attr(el_id, "data-fn-done").is_some() {
                 continue;
             }
             if let Some(num_str) = doc.get_attr(el_id, "data-fn-ref")
@@ -311,6 +319,7 @@ pub(crate) fn standardize_footnotes(doc: &mut Document, content_id: NodeId) -> O
     // Phase 4b: Also convert bare <sup> elements that were marked in Phase 1b
     let bare_sups = doc.query_selector_all_in_subtree(content_id, "sup");
     for sup_id in bare_sups {
+        if named_refs.contains(&sup_id) { continue; }
         if let Some(num_str) = doc.get_attr(sup_id, "data-fn-ref")
             && let Ok(num) = num_str.parse::<usize>()
             && definitions.contains_key(&num)
@@ -1110,7 +1119,7 @@ mod tests {
             .copied()
             .expect("article root");
 
-        let _ = standardize_footnotes(&mut doc, root);
+        let _ = standardize_footnotes(&mut doc, root, &Default::default());
 
         let html = doc.outer_html(root);
         assert!(html.contains("href=\"#fn:1\""));
@@ -1139,7 +1148,7 @@ mod tests {
         );
         let root = doc.root();
 
-        let _ = standardize_footnotes(&mut doc, root);
+        let _ = standardize_footnotes(&mut doc, root, &Default::default());
 
         let html = doc.outer_html(root);
         assert!(html.contains("href=\"#fn:2\">2</a>"));

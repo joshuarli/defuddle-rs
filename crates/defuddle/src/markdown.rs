@@ -2003,10 +2003,21 @@ pub(crate) fn content_to_markdown_mut_with_diagnostics(
     content_id: NodeId,
     serialized_outer_html: Option<&str>,
     note_output: &crate::footnotes::NoteOutput,
+    standardized: bool,
     diagnostics: &mut Diagnostics,
 ) -> String {
     let explicit_notes = !note_output.bodies.is_empty();
-    let mut stripped_markers = false;
+    let mut dom_changed = false;
+    if standardized {
+        // Extracted HTML has already been serialized with genuine MathML.
+        // Convert only heading MathML to the existing safe TeX/code format
+        // for Markdown; raw HTML conversion stays unchanged.
+        for math in doc.query_selector_all_in_subtree(content_id, "h1 math,h2 math,h3 math,h4 math,h5 math,h6 math") {
+            if doc.get_attr(math, "display") != Some("block") {
+                dom_changed |= crate::footnotes::normalize_mathml_for_markdown(doc, math);
+            }
+        }
+    }
     if explicit_notes {
         // Author-controlled classes are not authority for special rendering.
         // Only the actual generated body/section nodes keep the marker while
@@ -2023,7 +2034,7 @@ pub(crate) fn content_to_markdown_mut_with_diagnostics(
             if kept != value {
                 if kept.is_empty() { doc.remove_attr(node, "class"); }
                 else { doc.set_attr(node, "class", &kept); }
-                stripped_markers = true;
+                dom_changed = true;
             }
         }
     }
@@ -2036,7 +2047,7 @@ pub(crate) fn content_to_markdown_mut_with_diagnostics(
         if needs_dom_preprocess {
             preprocess_markdown_dom(doc, content_id);
             Cow::Owned(doc.inner_html(content_id))
-        } else if stripped_markers {
+        } else if dom_changed {
             Cow::Owned(doc.inner_html(content_id))
         } else if let Some(inner_html) = serialized_outer_html
             .and_then(|outer_html| inner_html_from_outer_html(doc.tag_name(content_id), outer_html))

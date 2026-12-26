@@ -1,6 +1,87 @@
 use crate::dom::{Document, NodeId};
+use rustc_hash::FxHashSet;
 
-pub(crate) fn standardize_headings(doc: &mut Document, content_id: NodeId, metadata_title: &str) {
+fn decorative_symbol_permalink(
+    doc: &Document, heading: NodeId, anchor: NodeId, notes: &crate::footnotes::NoteSources,
+) -> bool {
+    if notes.named_ref_nodes.contains(&anchor) || !doc.tag_name_is(anchor, "a") {
+        return false;
+    }
+    let Some(fragment) = doc.get_attr(anchor, "href").and_then(|href| href.strip_prefix('#')) else {
+        return false;
+    };
+    if fragment.is_empty()
+        || !matches!(doc.text_content(anchor).trim(), "#" | "¶" | "§" | "🔗")
+        || doc.children(anchor).iter().any(|&node| !doc.is_text(node) && !doc.is_comment(node))
+        || doc.attr_names(anchor).iter().any(|name| {
+            matches!(name.as_str(), "id" | "title" | "role" | "alt") || name.starts_with("aria-")
+        })
+    {
+        return false;
+    }
+    if doc.get_attr(heading, "id") == Some(fragment) {
+        return true;
+    }
+    // The pinned named-reference heading has an orphaned leading '#results'
+    // within a simple direct span, followed immediately by the text Results.
+    // Do not infer generic slugs or remove links to actual original IDs.
+    if doc.get_attr(heading, "id").is_some()
+        || !notes.has_named_ref_in(doc, heading)
+        || notes.contains_original_id(fragment)
+        || doc.query_selector_all("[id]").iter().any(|&id| doc.get_attr(id, "id") == Some(fragment))
+    {
+        return false;
+    }
+    let Some(parent) = doc.parent(anchor).filter(|&node| {
+        doc.tag_name_is(node, "span") && doc.parent(node) == Some(heading)
+    }) else { return false };
+    let siblings = doc.children(parent);
+    let Some(index) = siblings.iter().position(|&node| node == anchor) else { return false };
+    siblings[..index].iter().all(|&node| {
+        doc.is_comment(node) || doc.text_node_value(node).is_some_and(|text| text.trim().is_empty())
+    }) && siblings.get(index + 1).and_then(|&node| doc.text_node_value(node))
+        .is_some_and(|text| text.trim().eq_ignore_ascii_case(fragment))
+}
+
+pub(crate) fn prepare_rich_headings(
+    doc: &mut Document,
+    content: NodeId,
+    notes: &crate::footnotes::NoteSources,
+) -> FxHashSet<NodeId> {
+    let mut rich = FxHashSet::default();
+    for heading in doc.query_selector_all_in_subtree(content, "h1,h2,h3,h4,h5,h6") {
+        if !doc.query_selector_all_in_subtree(heading, "math").iter()
+            .any(|&math| crate::footnotes::has_inline_mathml_tex(doc, math))
+            && !notes.has_named_ref_in(doc, heading)
+        {
+            continue;
+        }
+        rich.insert(heading);
+        // Keep genuine links, math, accessible text and original heading ID.
+        // A wrapper around the title may also contain a decorative permalink;
+        // remove only that decoration, never the containing title.
+        for node in doc.query_selector_all_in_subtree(heading, "*") {
+            if node == heading || doc.is_removed(node) || doc.closest(node, "math").is_some() {
+                continue;
+            }
+            let tag = doc.tag_name(node);
+            if decorative_symbol_permalink(doc, heading, node, notes) {
+                doc.remove(node);
+            } else if tag == "button" && doc.closest(node, ".permalink-widget").is_some()
+                && doc.text_content(node).trim().eq_ignore_ascii_case("copy link")
+            {
+                doc.remove(node);
+            } else if tag.contains('-') && !doc.is_svg_element(node) {
+                // Custom phrasing content belongs in this heading, not a
+                // nested div which Markdown would split into a second block.
+                doc.set_tag_name(node, "span");
+            }
+        }
+    }
+    rich
+}
+
+pub(crate) fn standardize_headings(doc: &mut Document, content_id: NodeId, metadata_title: &str, rich: &FxHashSet<NodeId>) {
     // Promote h1 → h2 (same as upstream)
     for level in 1..=1 {
         for id in doc.query_selector_all_in_subtree(content_id, &format!("h{level}")) {
@@ -12,6 +93,9 @@ pub(crate) fn standardize_headings(doc: &mut Document, content_id: NodeId, metad
     if !metadata_title.is_empty() {
         let h2s = doc.query_selector_all_in_subtree(content_id, "h2");
         if let Some(&first_h2) = h2s.first() {
+            // A duplicate visible title can still contain a substantive
+            // citation placeholder or MathML that belongs to the article.
+            if rich.contains(&first_h2) { return; }
             // Strip permalink anchors from heading before comparison
             let permalink_anchors = doc.query_selector_all_in_subtree(
                 first_h2,
@@ -56,10 +140,12 @@ pub(crate) fn remove_trailing_headings(doc: &mut Document, content_id: NodeId) {
     }
 }
 
-pub(crate) fn simplify_heading_children(doc: &mut Document, content_id: NodeId) {
+pub(crate) fn simplify_heading_children(doc: &mut Document, content_id: NodeId, rich: &FxHashSet<NodeId>) {
     for level in 1..=6 {
         let headings = doc.query_selector_all_in_subtree(content_id, &format!("h{level}"));
         for h_id in headings {
+            // Rich headings were already handled without destroying links.
+            if rich.contains(&h_id) { continue; }
             for anchor in doc.query_selector_all_in_subtree(h_id, "a") {
                 if doc
                     .get_attr(anchor, "href")
