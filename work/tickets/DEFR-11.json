@@ -1,0 +1,17 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "joshuarli/defuddle-rs",
+    "id": "DEFR-11"
+  },
+  "title": "Cover CLI and WASM performance journeys",
+  "priority": "P3",
+  "state": "open",
+  "problem": "The corpus measures library extraction only; CLI startup, input and output I/O, archive handling and WASM execution have no representative resource or latency evidence. No regression is demonstrated.",
+  "recommendation": "Define representative completed-work workloads and correctness oracles for the public CLI and WASM journeys before setting budgets.",
+  "scope": [
+    "docs/performance.md",
+    "crates/defuddle/benches/fixture_bench.rs"
+  ]
+}

@@ -46,4 +46,4 @@ The roadmap, [docs/roadmap.md](docs/roadmap.md), holds current and future work.
 - Build prerequisites, fixtures, and verification: [testing](docs/testing.md).
 - Performance baseline workflow: [performance](docs/performance.md).
 - Upstream resync workflow and Rust mapping: [upstream-resync skill](.agents/skills/upstream-resync/SKILL.md).
-- Open tickets: [TODO](TODO.md). Draft decisions: [ignored options](docs/rfc/DEFR-1-ignored-options.md), [fixture patches](docs/rfc/DEFR-2-fixture-patches.md), [public surface](docs/rfc/DEFR-4-public-surface.md).
+- Open tickets: [work/tickets](work/tickets). Draft decisions: [ignored options](docs/rfc/DEFR-1-ignored-options.md), [fixture patches](docs/rfc/DEFR-2-fixture-patches.md), [public surface](docs/rfc/DEFR-4-public-surface.md).

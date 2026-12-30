@@ -1,0 +1,18 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "joshuarli/defuddle-rs",
+    "id": "DEFR-12"
+  },
+  "title": "Strengthen corpus comparison and attribution evidence",
+  "priority": "P3",
+  "state": "open",
+  "problem": "The Change driver requires five completed samples in each output mode. The timed workload consumes output lengths, and fixture parity is a separate check. Readiness checks and interleaved comparisons are manual, with no automated regression verdict. The allocator reports allocation counts and bytes, while RSS and process-tree memory remain unmeasured. Phase timings provide elapsed time by phase. They provide no allocation, CPU sample, or I/O attribution. No regression is demonstrated. Where: `scripts/bench.py` (`corpus_measurements_complete`), `crates/defuddle/benches/fixture_bench.rs`, `docs/performance.md`.",
+  "recommendation": "Run the existing fixture oracle outside timed samples as part of the comparison workflow. Record host readiness and interleaved results, and document separate measurements for process memory and CPU, allocation, and I/O attribution.",
+  "scope": [
+    "scripts/bench.py",
+    "crates/defuddle/benches/fixture_bench.rs",
+    "docs/performance.md"
+  ]
+}
